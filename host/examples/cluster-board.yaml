@@ -13,9 +13,9 @@ boards:
     socs: [{name: dsp24}]            # STANDIN(chip): name the installed chip as Baremetal IDE does
     firmware_timeout_seconds: 7200   # wait_for_completion shares this deadline; >= longest job
     device_mapping:
-      mcu: "E6614C311B7A2B32"                     # STANDIN(mcu-serial): `lilikoi discover` / `picotool info` shows it
-      tsi_tty: "/dev/cu.usbserial-FL0TSI"         # STANDIN(uart-tsi-port): where FPGA D23/D24 surface on the Mac
-      jtag_serial: "210299A1B2C3"                 # STANDIN(jtag-serial): adapter serial, omit flag if only one cable
+      mcu: "CED352E2D2D85AFF"                     # RP2350 USB serial of the first board (verified 2026-10-16); `lilikoi discover` shows it
+      tsi_tty: "/dev/cu.usbserial-FL810398FE310"  # STANDIN(uart-tsi-port): FT2232H channel A is the likely UART-TSI path; unverified until a bitstream runs
+      jtag_serial: "FL810398FE31"                 # on-board FT2232H serial (verified 2026-10-16); omit the flag if only one board is attached
       openocd_cfg: "/opt/fl/lilikoi/openocd/fletcherlake.cfg"
       uart_tsi: "/opt/fl/lilikoi/bin/uart_tsi"
       rail_limits: "650-900,650-900,650-900"      # STANDIN(chip-limits): approved mV range per rail for THIS chip

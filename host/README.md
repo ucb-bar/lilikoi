@@ -342,9 +342,9 @@ which `site` then skips; `chflags nohidden .venv/lib/python3.14/site-packages/*.
 | `sense-parts` | `pmic.c`, `lilikoi.c`, `daemon.py` | `read_voltage`, `read_current` | part numbers and register maps at I2C `0x10/0x1f/0x48/0x49` |
 | `clock-source` | `daemon.py` | `set_frequency`, so frequency shmoo | the clock path: FPGA PLL reprogramming, external generator, or a firmware command |
 | `pcb-bounds` | `pmic.h` | nothing functionally; the 400-1200 mV defaults are a guess | VCORE trace/load ratings, set with `-DLILIKOI_PCB_RAIL_*_MV` |
-| `jtag-adapter` | `openocd/fletcherlake.cfg` | `program_fpga` on the real cable | the adapter section of the hardware team's cfg |
-| `uart-tsi-port` | `examples/cluster-board.yaml` | `start` on real hardware | where FPGA pins D23/D24 surface on the Mac (which USB-serial cable or on-board bridge) |
-| `mcu-serial`, `jtag-serial` | `examples/cluster-board.yaml` | board identification | read off the board with `picotool info` and the adapter's USB descriptor |
+| ~~`jtag-adapter`~~ | resolved 2026-10-16 | — | the board's FT2232H (`0403:6010`, product "nonDigilent FletcherLake") carries JTAG on channel B; the cfg now reflects it and finds IDCODE `0x0364c093` at 10 MHz |
+| `uart-tsi-port` | `examples/cluster-board.yaml` | `start` on real hardware | which tty is FPGA D23/D24. Best guess: FT2232H channel A (`/dev/cu.usbserial-FL810398FE310`), since channel B is JTAG; confirm with a bitstream |
+| ~~`mcu-serial`, `jtag-serial`~~ | resolved 2026-10-16 for the first board | — | `CED352E2D2D85AFF` (RP2350) and `FL810398FE31` (FT2232H); each further board needs its own pair |
 | `chip`, `chip-limits` | `examples/cluster-board.yaml` | correct job matching and safe voltages | the installed chip's name as jobs request it, and its approved mV range per rail |
 
 ## Scheduler-side notes

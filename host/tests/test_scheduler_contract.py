@@ -45,5 +45,10 @@ async def test_backend_against_fake_board(fake_mcu: str, fake_env, tmp_path: Pat
         await backend.stop()
         await backend.power_off()
     finally:
+        # `base` still holds the literal "{mcu}" placeholder; shut down the daemon that
+        # actually served the fake board or it outlives the test run.
         import subprocess
-        subprocess.run([*base[:-2], "shutdown"], capture_output=True)
+        subprocess.run(
+            [sys.executable, "-m", "lilikoi", "--mcu", fake_mcu, "--run-dir", str(tmp_path / "run"), "shutdown"],
+            capture_output=True,
+        )
