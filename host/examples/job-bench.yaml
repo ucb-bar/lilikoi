@@ -1,0 +1,11 @@
+# Bench job: program the FPGA only. No binary (DDR not calibrating yet), no shmoo.
+priority: 0
+resource_constraints:
+  soc: dsp25
+  fpga: xc7k160t
+run_timeout: 600
+run_collateral_ttl: 1
+binary: null
+bitstream: /Users/kellytou/Desktop/Bring Up/pico/host/FletcherLakeHarness-diag.bit
+force_reflash: true
+shmoo: null

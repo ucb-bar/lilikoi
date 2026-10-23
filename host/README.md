@@ -323,6 +323,45 @@ lilikoi --mcu E6614C311B7A2B32 shutdown          # stop that board's daemon
 uart_tsi/uart_tsi +tty=/dev/cu.usbserial-X +baudrate=921600 +selfcheck hello.riscv
 ```
 
+### Running the scheduler agent on the bench
+
+`examples/cluster-bench.yaml` and `examples/job-bench.yaml` are the files used for the first
+end-to-end run of fl-agent against the first board (2026-10-23); paths are absolute for that
+Mac, so adjust them. The agent needs a Python >= 3.12 environment with the scheduler installed
+(`python3.13 -m venv .venv-bench && .venv-bench/bin/pip install -e .` inside
+`fletcherlake-scheduler`). Expect fl-agent's **startup recovery to run `stop` and `power_off`
+on every board before any job**, so the chip rails go off as soon as the agent starts.
+
+```sh
+cd fletcherlake-scheduler
+.venv-bench/bin/python - <<'PY'
+import yaml
+from pathlib import Path
+from fl_common.models import ClusterConfig
+from fl_agent.configuration import write_config, confirm_config
+root = Path("/tmp/fl-bench")
+cfg = ClusterConfig.model_validate(yaml.safe_load(Path("../pico/host/examples/cluster-bench.yaml").read_text()))
+write_config(root, cfg); confirm_config(root)
+PY
+.venv-bench/bin/fl-agent --state-root /tmp/fl-bench --runtime-root /tmp/fl-bench/run &
+export FL_AGENT_SOCKET=/tmp/fl-bench/run/agent.sock
+.venv-bench/bin/fl cluster status            # board should be IDLE
+.venv-bench/bin/fl job submit ../pico/host/examples/job-bench.yaml
+.venv-bench/bin/fl job status <job-id>
+```
+
+With no binary the job runs power_on → program_fpga → start and fails at `start` with
+`NO_PROGRAM`; that is the expected result until DDR calibrates, and the agent's cleanup
+(`stop`, `power_off`) must leave the board IDLE. Afterwards `lilikoi … mcu power on all`
+releases the enables again.
+
+macOS note: both virtual environments on the first bench Mac kept getting their
+`site-packages/*.pth` files marked `hidden`, which Python 3.13/3.14 then skip, breaking the
+`lilikoi`, `fl` and `fl-agent` console scripts with `ModuleNotFoundError`. `chflags nohidden
+<venv>/lib/python3.*/site-packages/*.pth` fixes it until it recurs; `bin/lilikoi` is a wrapper
+that sets `PYTHONPATH` instead so the agent's command lines keep working regardless, and
+`python -c "from fl_agent.daemon import main; main()"` does the same for the agent.
+
 ## Tests
 
 ```sh
