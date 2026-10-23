@@ -80,7 +80,11 @@ def test_voltage_limits_are_enforced(board) -> None:
     unconfigured = board("--rail-limits", "650-900,-,650-900", "set-voltage", "1", "0.75", check=False)
     assert unconfigured.returncode == 1 and b"NO_RAIL_LIMITS" in unconfigured.stderr
     board("power-off")
+    # power_off restored the boot setpoint before switching the regulator off; a disabled
+    # regulator is off the I2C bus, so re-enable it (raw command) to read the register back.
+    board("mcu", "power", "on", "vcore1")
     assert "mv=800" in board("mcu", "rail", "get", "1").stdout.decode()
+    board("mcu", "power", "off", "vcore1")
 
 
 def test_set_frequency_is_unsupported(board) -> None:
@@ -116,6 +120,12 @@ def test_shared_core_sel_disables_unused_regulators_and_refuses_rail_writes(boar
     assert shared.returncode == 1 and b"RAIL_SHARED" in shared.stderr
     board("--core-sel", "shared,shared", "set-voltage", "0", "0.7")  # fake vcore0 steps 1.25 mV: max 718 mV
     assert float(board("read-voltage", "1").stdout) == 0.7
+    # The switched-off regulators have left the I2C bus; power_on must not report them
+    # missing and power_off must not try to restore them (both failed on the first board).
+    scan = board("mcu", "scan").stdout.decode()
+    assert "vcore1=0" in scan and "vcore2=0" in scan and "vcore0=1" in scan
+    board("power-off")
+    # Everything off: a second power_off (the agent's recovery path) must still succeed.
     board("power-off")
 
 

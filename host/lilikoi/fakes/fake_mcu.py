@@ -44,10 +44,15 @@ class FakeMcu:
     def _mv(self, rail: int, code: int) -> int:
         return (400_000 + code * RAIL_STEP_UV[rail] + 500) // 1000
 
+    def responds(self, name: str) -> bool:
+        """A TPS6286x/7x whose EN is low is in shutdown and does not ACK on I2C (seen on the
+        first board: `power off vcore1,vcore2` makes `scan` report them missing)."""
+        return self.present.get(name, False) and (not name.startswith("vcore") or self.enabled(name))
+
     def snapshot_all(self) -> int:
         count = 0
         for rail in range(3):
-            if self.present[f"vcore{rail}"]:
+            if self.responds(f"vcore{rail}"):
                 self.snapshot[rail] = self.codes[rail]
                 count += 1
             else:
@@ -122,8 +127,8 @@ class FakeMcu:
                                      "sertl": "ready", "rails": 3, "vsense": len(VSENSE), "isense": len(ISENSE),
                                      "pcb_min_mv": PCB_MIN_MV, "pcb_max_mv": PCB_MAX_MV})
         if command == "scan":
-            values: dict[str, object] = {name: int(ok) for name, ok in self.present.items()}
-            values["found"] = sum(self.present.values())
+            values: dict[str, object] = {name: int(self.responds(name)) for name in self.present}
+            values["found"] = sum(int(self.responds(name)) for name in self.present)
             values["expected"] = len(DEVICES)
             return encode_ok(token, values)
         if command == "fpga":
@@ -213,15 +218,15 @@ class FakeMcu:
         if args[0] == "restore" and len(args) > 1 and args[1] == "all":
             restored = 0
             for rail in range(3):
-                if self.snapshot[rail] is not None:
+                if self.responds(f"vcore{rail}") and self.snapshot[rail] is not None:
                     self.codes[rail] = self.snapshot[rail]
                     restored += 1
             values = {"restored": restored, "expected": 3}
-            return encode_ok(token, values) if restored == 3 else encode_err(token, "I2C", f"restored={restored}")
+            return encode_ok(token, values) if restored == 3 else encode_err(token, "I2C", f"restored={restored} expected=3")
         if len(args) < 2 or not args[1].isdigit() or int(args[1]) > 2:
             return encode_err(token, "BAD_RAIL", "rail must be 0..2")
         rail = int(args[1])
-        if not self.present[f"vcore{rail}"]:
+        if not self.responds(f"vcore{rail}"):
             return encode_err(token, "I2C", f"rail={rail} no ack")
         if args[0] == "get":
             return encode_ok(token, self.rail_state(rail))

@@ -1,0 +1,5 @@
+#!/bin/sh
+# Wrapper that does not depend on site-packages .pth files (macOS sometimes marks them
+# `hidden`, which Python 3.14's site module skips, breaking the console-script entry point).
+HOST_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+PYTHONPATH="$HOST_DIR${PYTHONPATH:+:$PYTHONPATH}" exec "$HOST_DIR/.venv/bin/python" -m lilikoi "$@"

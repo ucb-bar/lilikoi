@@ -131,7 +131,9 @@ class Board:
             await asyncio.sleep(RAIL_SETTLE_SECONDS)
             await self.mcu(settings, "rail", "snapshot")
             scan = await self.mcu(settings, "scan")
-            missing = [rail for rail in VCORE_RAILS if scan.get(rail) != "1"]
+            # A regulator we just switched off is in shutdown and absent from the I2C bus
+            # (TPS6286x behaviour, seen on the first board), so only the enabled ones must answer.
+            missing = [rail for rail in VCORE_RAILS if rail not in unused and scan.get(rail) != "1"]
             if missing:
                 raise LilikoiError("PMIC_MISSING", f"regulators not responding: {', '.join(missing)}", scan=scan)
             sense = await self.mcu(settings, "sense", "all", timeout=5)
@@ -142,10 +144,16 @@ class Board:
         async with self._op_lock:
             await self._stop_run()
             errors: list[str] = []
-            try:
-                await self.mcu(settings, "rail", "restore", "all")
-            except LilikoiError as error:
-                errors.append(f"rail restore: {error.code} {error.message}")
+            # Only regulators that are enabled are on the I2C bus; a disabled one has nothing
+            # to restore (power_on re-snapshots whatever it wakes up with when re-enabled).
+            status = await self.mcu(settings, "power", "status")
+            for n in range(len(VCORE_RAILS)):
+                if status.get(f"vcore{n}_en") != "1":
+                    continue
+                try:
+                    await self.mcu(settings, "rail", "restore", n)
+                except LilikoiError as error:
+                    errors.append(f"rail {n} restore: {error.code} {error.message}")
             await self.mcu(settings, "reset", "chip", "pulse", RESET_PULSE_MS)
             await self.mcu(settings, "reset", "fpga", "pulse", RESET_PULSE_MS)
             # Chip rails off (vcore2, vcore1, vcore0, then vio).  FPGA power is not ours.
