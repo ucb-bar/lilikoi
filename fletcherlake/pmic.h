@@ -3,6 +3,7 @@
 #define FLETCHERLAKE_PMIC_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 /* I2C0 on GP0/GP1 is the schematic's SDA_PMIC/SCL_PMIC bus. */
@@ -65,5 +66,9 @@ pmic_result_t pmic_restore(unsigned rail, pmic_rail_state_t *state);
 
 /* Probe every expected device; returns the number that acknowledged. */
 unsigned pmic_scan(const pmic_device_t **devices, unsigned *count);
+
+/* Shared bus access for the sense parts (sense.c).  Writes `wn` bytes, then reads `rn`
+ * bytes with a repeated start when rn > 0.  Returns false on NAK or timeout. */
+bool pmic_i2c_write_read(uint8_t address, const uint8_t *write, size_t wn, uint8_t *read, size_t rn);
 
 #endif

@@ -38,17 +38,17 @@ static rail_t rails[PMIC_RAIL_COUNT] = {
     {"vcore2", 0x40, CONVERTER_TPS628681A, 0, 0, false},
 };
 
-/* STANDIN(sense-parts): VSENSE/ISENSE part numbers and register maps are unknown;
- * only presence is checked.  Add register readers here once the schematic says
- * what sits at 0x10/0x1f/0x48/0x49. */
+/* Every device on the PMIC bus (Power sheet).  Readers for the sense parts live in
+ * sense.c; the VIO digipot (TPL0102) is presence-checked only. */
 static pmic_device_t devices[] = {
-    {"isense0", 0x10, false},
-    {"isense1", 0x1f, false},
-    {"vcore0", 0x45, false},
-    {"vcore1", 0x47, false},
-    {"vcore2", 0x40, false},
-    {"vsense_pmic", 0x48, false},
-    {"vsense_vcore", 0x49, false},
+    {"isense0", 0x10, false},      /* PAC1952: VCORE0, VIO current */
+    {"isense1", 0x1f, false},      /* PAC1952: VCORE2, VCORE1 current */
+    {"vcore0", 0x45, false},       /* TPS6287B, 20 A */
+    {"vcore1", 0x47, false},       /* TPS628681A, 4 A */
+    {"vcore2", 0x40, false},       /* TPS628681A, 4 A */
+    {"vsense_pmic", 0x48, false},  /* TLA2024: regulator outputs + VIO LDO */
+    {"vsense_vcore", 0x49, false}, /* TLA2024: VCORE0-2 at the load + VIO */
+    {"vio_dac", 0x54, false},      /* TPL0102 digipot setting the VIO LDO */
 };
 
 static bool read_register(uint8_t address, uint8_t reg, uint8_t *value) {
@@ -227,4 +227,14 @@ unsigned pmic_scan(const pmic_device_t **out, unsigned *count) {
     if (out) *out = devices;
     if (count) *count = sizeof(devices) / sizeof(devices[0]);
     return found;
+}
+
+bool pmic_i2c_write_read(uint8_t address, const uint8_t *write, size_t wn, uint8_t *read, size_t rn) {
+    if (wn && i2c_write_timeout_us(I2C_PORT, address, write, wn, rn > 0, I2C_TIMEOUT_US) != (int)wn) {
+        return false;
+    }
+    if (rn && i2c_read_timeout_us(I2C_PORT, address, read, rn, false, I2C_TIMEOUT_US) != (int)rn) {
+        return false;
+    }
+    return true;
 }

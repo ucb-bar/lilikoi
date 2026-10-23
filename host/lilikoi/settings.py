@@ -25,6 +25,24 @@ def parse_rail_limits(text: str | None) -> list[tuple[int, int] | None]:
     return limits
 
 
+def parse_core_sel(text: str | None) -> list[str | None]:
+    """'own,shared' -> ['own', 'shared'] for VCORE1, VCORE2; '-' leaves a rail untouched."""
+    if not text:
+        return []
+    out: list[str | None] = []
+    for item in text.split(","):
+        item = item.strip().lower()
+        if item in ("", "-"):
+            out.append(None)
+        elif item in ("own", "shared"):
+            out.append(item)
+        else:
+            raise LilikoiError("BAD_CORE_SEL", f"expected own or shared per rail, got {item!r}")
+    if len(out) > 2:
+        raise LilikoiError("BAD_CORE_SEL", "core_sel covers VCORE1 and VCORE2 only")
+    return out
+
+
 @dataclass
 class Settings:
     mcu_baud: int = 115200
@@ -38,6 +56,7 @@ class Settings:
     openocd_timeout: float = 180.0
     fpga_done_timeout: float = 5.0
     rail_limits: list[tuple[int, int] | None] = field(default_factory=list)
+    core_sel: list[str | None] = field(default_factory=list)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "Settings":
@@ -45,6 +64,8 @@ class Settings:
         for key, value in data.items():
             if key == "rail_limits":
                 settings.rail_limits = parse_rail_limits(value)
+            elif key == "core_sel":
+                settings.core_sel = parse_core_sel(value)
             elif hasattr(settings, key) and value is not None:
                 current = getattr(settings, key)
                 if isinstance(current, bool):

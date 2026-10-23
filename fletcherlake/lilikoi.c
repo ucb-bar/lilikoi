@@ -11,6 +11,10 @@
  * The host picks the token; the firmware echoes it so stale replies are
  * detectable.  Chip-specific values (voltage limits) arrive with each request;
  * the firmware persists nothing but enforces PCB bounds.
+ *
+ * Rail enables and CORE_SEL are open-drain from the MCU's point of view: each
+ * net has a 10k pull-up and a DIP switch that can short it to ground, so the
+ * firmware only ever drives low or releases (never drives high).
  */
 #include <ctype.h>
 #include <stdio.h>
@@ -20,9 +24,10 @@
 #include "pico/stdlib.h"
 #include "pico/unique_id.h"
 #include "pmic.h"
+#include "sense.h"
 #include "serialtl_phy.h"
 
-#define LILIKOI_FW_VERSION "0.1.0"
+#define LILIKOI_FW_VERSION "0.2.0"
 #define LILIKOI_PROTO_VERSION 1
 #define LINE_MAX 160
 #define MAX_ARGS 8
@@ -30,12 +35,33 @@
 
 enum {
     FPGA_DONE_GPIO = 7,
-    FPGA_RESET_GPIO = 8,          /* drive high to assert; high-Z releases */
+    FPGA_RESET_GPIO = 8,          /* drive high to assert; high-Z releases (10k pull-down) */
     DSP24_RESET_REQUEST_GPIO = 9, /* drive low to press the reset button; high-Z releases */
+    VIO_EN_GPIO = 22,             /* regulator enables: 10k pull-up, DIP switch to GND */
+    VCORE0_EN_GPIO = 23,
+    VCORE1_EN_GPIO = 24,
+    VCORE2_EN_GPIO = 25,
+    CORE_SEL1_GPIO = 26,          /* 1 (pull-up) = VCORE1 fed from PMIC0; 0 = from its own regulator */
+    CORE_SEL2_GPIO = 27,          /* same for VCORE2 / PMIC2 */
 };
 
-/* STANDIN(power-enable): no rail-enable GPIOs are known.  When the schematic
- * identifies them, drive them in cmd_power() and report them in cmd_info(). */
+typedef struct {
+    const char *name;
+    uint gpio;
+    bool held_low; /* true while this firmware is driving the enable low */
+} enable_t;
+
+/* Power-on order; power-off walks it backwards. */
+static enable_t enables[] = {
+    {"vio", VIO_EN_GPIO, false},
+    {"vcore0", VCORE0_EN_GPIO, false},
+    {"vcore1", VCORE1_EN_GPIO, false},
+    {"vcore2", VCORE2_EN_GPIO, false},
+};
+#define ENABLE_COUNT (sizeof enables / sizeof enables[0])
+#define ENABLE_STEP_MS 5
+
+static bool core_sel_own[2]; /* true while CORE_SELn is driven low (rail on its own regulator) */
 
 static bool fpga_reset_asserted;
 static bool chip_reset_asserted;
@@ -45,6 +71,16 @@ static char board_uid[2 * PICO_UNIQUE_BOARD_ID_SIZE_BYTES + 1];
 static void release_gpio(uint gpio) {
     gpio_set_dir(gpio, GPIO_IN);
     gpio_disable_pulls(gpio);
+}
+
+/* Open-drain: low = drive 0, otherwise high impedance so the board's pull-up wins. */
+static void open_drain_set(uint gpio, bool low) {
+    if (low) {
+        gpio_put(gpio, 0);
+        gpio_set_dir(gpio, GPIO_OUT);
+    } else {
+        release_gpio(gpio);
+    }
 }
 
 static void fpga_reset_set(bool asserted) {
@@ -94,13 +130,13 @@ static bool parse_uint(const char *text, unsigned long max, unsigned long *out) 
 /* ---- commands ------------------------------------------------------------ */
 
 static void cmd_info(const char *token) {
-    char kv[160];
+    char kv[200];
     snprintf(kv, sizeof kv,
-             "fw=%s proto=%d board=fletcherlake_rp2350b uid=%s sertl=%s rails=%d "
-             "pcb_min_mv=%d pcb_max_mv=%d",
+             "fw=%s proto=%d board=fletcherlake_rp2350b uid=%s sertl=%s rails=%d vsense=%d "
+             "isense=%d pcb_min_mv=%d pcb_max_mv=%d",
              LILIKOI_FW_VERSION, LILIKOI_PROTO_VERSION, board_uid,
-             sertl_ready ? "ready" : "failed", PMIC_RAIL_COUNT, LILIKOI_PCB_RAIL_MIN_MV,
-             LILIKOI_PCB_RAIL_MAX_MV);
+             sertl_ready ? "ready" : "failed", PMIC_RAIL_COUNT, SENSE_V_COUNT, SENSE_I_COUNT,
+             LILIKOI_PCB_RAIL_MIN_MV, LILIKOI_PCB_RAIL_MAX_MV);
     reply_ok(token, kv);
 }
 
@@ -254,19 +290,162 @@ static void cmd_sertl(const char *token, int argc, char **argv) {
 }
 
 static void cmd_sense(const char *token, int argc, char **argv) {
-    (void)argc;
-    (void)argv;
-    /* STANDIN(sense-parts): see pmic.c; register maps for the ADC/current monitors
-     * are unknown, so the host receives an explicit failure instead of a guess. */
-    reply_err(token, "UNSUPPORTED", "sense readers not implemented: part numbers unknown");
+    if (argc < 1) {
+        reply_err(token, "BAD_REQUEST", "usage: sense v <ch>|i <ch>|all");
+        return;
+    }
+    char kv[400];
+    if (strcmp(argv[0], "all") == 0) {
+        size_t used = 0;
+        for (unsigned ch = 0; ch < SENSE_V_COUNT && used < sizeof kv; ++ch) {
+            sense_voltage_t v;
+            if (sense_read_voltage(ch, &v) == SENSE_OK)
+                used += (size_t)snprintf(kv + used, sizeof kv - used, "%s_mv=%ld ", sense_v_name(ch), (long)v.mv);
+            else
+                used += (size_t)snprintf(kv + used, sizeof kv - used, "%s_mv=err ", sense_v_name(ch));
+        }
+        for (unsigned ch = 0; ch < SENSE_I_COUNT && used < sizeof kv; ++ch) {
+            sense_current_t i;
+            if (sense_read_current(ch, &i) == SENSE_OK)
+                used += (size_t)snprintf(kv + used, sizeof kv - used, "%s_ma=%ld ", sense_i_name(ch), (long)i.ma);
+            else
+                used += (size_t)snprintf(kv + used, sizeof kv - used, "%s_ma=err ", sense_i_name(ch));
+        }
+        if (used && used < sizeof kv) kv[used - 1] = '\0';
+        reply_ok(token, kv);
+        return;
+    }
+    unsigned long ch;
+    const bool voltage = strcmp(argv[0], "v") == 0;
+    if ((!voltage && strcmp(argv[0], "i") != 0) || argc < 2) {
+        reply_err(token, "BAD_REQUEST", "usage: sense v <ch>|i <ch>|all");
+        return;
+    }
+    if (!parse_uint(argv[1], (voltage ? SENSE_V_COUNT : SENSE_I_COUNT) - 1, &ch)) {
+        reply_err(token, "BAD_CHANNEL", voltage ? "voltage channel must be 0..7" : "current channel must be 0..3");
+        return;
+    }
+    if (voltage) {
+        sense_voltage_t v;
+        sense_result_t r = sense_read_voltage((unsigned)ch, &v);
+        if (r != SENSE_OK) {
+            snprintf(kv, sizeof kv, "ch=%lu name=%s", ch, sense_v_name((unsigned)ch));
+            reply_err(token, sense_result_name(r), kv);
+            return;
+        }
+        snprintf(kv, sizeof kv, "ch=%lu name=%s mv=%ld raw=%d", ch, sense_v_name((unsigned)ch), (long)v.mv, v.raw);
+    } else {
+        sense_current_t i;
+        sense_result_t r = sense_read_current((unsigned)ch, &i);
+        if (r != SENSE_OK) {
+            snprintf(kv, sizeof kv, "ch=%lu name=%s", ch, sense_i_name((unsigned)ch));
+            reply_err(token, sense_result_name(r), kv);
+            return;
+        }
+        snprintf(kv, sizeof kv, "ch=%lu name=%s ma=%ld vsense_uv=%ld vbus_mv=%ld raw_vsense=%u raw_vbus=%u", ch,
+                 sense_i_name((unsigned)ch), (long)i.ma, (long)i.vsense_uv, (long)i.vbus_mv, i.raw_vsense,
+                 i.raw_vbus);
+    }
+    reply_ok(token, kv);
 }
 
+/* Net levels as the regulators see them, plus which enables this firmware holds low. */
+static void format_power(char *kv, size_t size) {
+    size_t used = 0;
+    for (unsigned i = 0; i < ENABLE_COUNT && used < size; ++i) {
+        used += (size_t)snprintf(kv + used, size - used, "%s_en=%u ", enables[i].name, gpio_get(enables[i].gpio));
+    }
+    used += (size_t)snprintf(kv + used, size - used, "held_low=");
+    bool any = false;
+    for (unsigned i = 0; i < ENABLE_COUNT && used < size; ++i) {
+        if (!enables[i].held_low) continue;
+        used += (size_t)snprintf(kv + used, size - used, "%s%s", any ? "," : "", enables[i].name);
+        any = true;
+    }
+    if (!any && used < size) snprintf(kv + used, size - used, "none");
+}
+
+static enable_t *find_enable(const char *name) {
+    for (unsigned i = 0; i < ENABLE_COUNT; ++i) {
+        if (strcmp(enables[i].name, name) == 0) return &enables[i];
+    }
+    return NULL;
+}
+
+/* power status | power on|off [all|name,name,...] -- `all` is the default. */
 static void cmd_power(const char *token, int argc, char **argv) {
-    (void)argc;
-    (void)argv;
-    /* STANDIN(power-enable): rail enables unknown; the host composes power_on/off
-     * from resets and rail restores until this is implemented. */
-    reply_err(token, "UNSUPPORTED", "power sequencing not implemented: enable GPIOs unknown");
+    char kv[160];
+    if (argc < 1 || strcmp(argv[0], "status") == 0) {
+        format_power(kv, sizeof kv);
+        reply_ok(token, kv);
+        return;
+    }
+    const bool on = strcmp(argv[0], "on") == 0;
+    if (!on && strcmp(argv[0], "off") != 0) {
+        reply_err(token, "BAD_REQUEST", "usage: power status|on|off [all|vio,vcore0,vcore1,vcore2]");
+        return;
+    }
+    bool selected[ENABLE_COUNT] = {false};
+    if (argc < 2 || strcmp(argv[1], "all") == 0) {
+        for (unsigned i = 0; i < ENABLE_COUNT; ++i) selected[i] = true;
+    } else {
+        char list[64];
+        snprintf(list, sizeof list, "%s", argv[1]);
+        char *save;
+        for (char *name = strtok_r(list, ",", &save); name; name = strtok_r(NULL, ",", &save)) {
+            enable_t *e = find_enable(name);
+            if (!e) {
+                reply_err(token, "BAD_REQUEST", "rail names: vio,vcore0,vcore1,vcore2");
+                return;
+            }
+            selected[e - enables] = true;
+        }
+    }
+    for (unsigned step = 0; step < ENABLE_COUNT; ++step) {
+        const unsigned i = on ? step : ENABLE_COUNT - 1 - step;
+        if (!selected[i]) continue;
+        open_drain_set(enables[i].gpio, !on);
+        enables[i].held_low = !on;
+        sleep_ms(ENABLE_STEP_MS);
+    }
+    format_power(kv, sizeof kv);
+    reply_ok(token, kv);
+}
+
+static void format_coresel(char *kv, size_t size) {
+    const unsigned s1 = gpio_get(CORE_SEL1_GPIO), s2 = gpio_get(CORE_SEL2_GPIO);
+    snprintf(kv, size, "sel1=%u sel2=%u vcore1_src=%s vcore2_src=%s held_low=%s,%s", s1, s2,
+             s1 ? "shared" : "own", s2 ? "shared" : "own", core_sel_own[0] ? "1" : "0",
+             core_sel_own[1] ? "1" : "0");
+}
+
+/* coresel get | coresel set <1|2> <own|shared>.  shared = PMIC0 (the 20 A regulator)
+ * feeds the rail; own = the rail's own regulator does.  Only ever drives low. */
+static void cmd_coresel(const char *token, int argc, char **argv) {
+    char kv[120];
+    if (argc < 1 || strcmp(argv[0], "get") == 0) {
+        format_coresel(kv, sizeof kv);
+        reply_ok(token, kv);
+        return;
+    }
+    unsigned long rail;
+    if (strcmp(argv[0], "set") != 0 || argc < 3 || !parse_uint(argv[1], 2, &rail) || rail == 0) {
+        reply_err(token, "BAD_REQUEST", "usage: coresel get|set <1|2> <own|shared>");
+        return;
+    }
+    bool own;
+    if (strcmp(argv[2], "own") == 0) own = true;
+    else if (strcmp(argv[2], "shared") == 0) own = false;
+    else {
+        reply_err(token, "BAD_REQUEST", "source must be own or shared");
+        return;
+    }
+    const uint gpio = rail == 1 ? CORE_SEL1_GPIO : CORE_SEL2_GPIO;
+    open_drain_set(gpio, own);
+    core_sel_own[rail - 1] = own;
+    sleep_ms(1);
+    format_coresel(kv, sizeof kv);
+    reply_ok(token, kv);
 }
 
 static void handle_line(char *line) {
@@ -298,6 +477,7 @@ static void handle_line(char *line) {
     else if (strcmp(command, "sertl") == 0) cmd_sertl(token, argc, argv);
     else if (strcmp(command, "sense") == 0) cmd_sense(token, argc, argv);
     else if (strcmp(command, "power") == 0) cmd_power(token, argc, argv);
+    else if (strcmp(command, "coresel") == 0) cmd_coresel(token, argc, argv);
     else reply_err(token, "UNKNOWN", "unknown command");
 }
 
@@ -313,6 +493,20 @@ int main(void) {
     gpio_init(DSP24_RESET_REQUEST_GPIO);
     gpio_put(DSP24_RESET_REQUEST_GPIO, 0);
     chip_reset_set(false); /* Safe state: both resets released; never pulse the chip on boot. */
+
+    /* Enables and CORE_SEL start released: the board's pull-ups and DIP switches decide,
+     * exactly as if the MCU were absent.  Nothing changes until the host asks. */
+    for (unsigned i = 0; i < ENABLE_COUNT; ++i) {
+        gpio_init(enables[i].gpio);
+        gpio_put(enables[i].gpio, 0);
+        release_gpio(enables[i].gpio);
+    }
+    gpio_init(CORE_SEL1_GPIO);
+    gpio_put(CORE_SEL1_GPIO, 0);
+    release_gpio(CORE_SEL1_GPIO);
+    gpio_init(CORE_SEL2_GPIO);
+    gpio_put(CORE_SEL2_GPIO, 0);
+    release_gpio(CORE_SEL2_GPIO);
 
     pmic_init();
     pmic_snapshot_all();

@@ -27,6 +27,7 @@ SETTING_FLAGS: dict[str, dict[str, Any]] = {
     "openocd_timeout": {"type": float, "help": "seconds allowed for bitstream programming"},
     "fpga_done_timeout": {"type": float, "help": "seconds to wait for FPGA DONE after programming"},
     "rail_limits": {"help": "chip voltage limits per rail in mV, e.g. 650-900,650-900,650-900"},
+    "core_sel": {"help": "which regulator feeds VCORE1,VCORE2: own|shared each (shared = the 20 A PMIC0), e.g. own,own"},
 }
 
 

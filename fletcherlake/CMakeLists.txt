@@ -128,6 +128,7 @@ set(LILIKOI_PCB_RAIL_MAX_MV "" CACHE STRING "PCB-tolerated VCORE maximum in mV (
 add_executable(lilikoi
     lilikoi.c
     pmic.c
+    sense.c
     serialtl_phy.c
 )
 

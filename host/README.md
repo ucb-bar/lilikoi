@@ -32,10 +32,11 @@ Contents: [Operation map](#operation-map) · [How a job flows](#how-a-job-flows)
 | `BoardBackend` op | What happens |
 |---|---|
 | `discover` | firmware `info`/`scan`/`fpga done` + tool versions → JSON string map |
-| `power_on` | release both resets, snapshot rails, require all three VCORE regulators to ACK |
-| `power_off` | stop any run, restore rail setpoints, pulse chip then FPGA reset, forget the staged ELF |
-| `set_voltage rail volts` | `rail set` with the slot's `--rail-limits`; firmware also enforces PCB bounds |
-| `read_voltage`, `read_current` | **unsupported** until sense-part register maps are known |
+| `power_on` | release both resets, apply `--core-sel`, enable only the regulators that feed a rail (hold the others off), fail if a DIP switch holds an enable low, snapshot rails, require all three VCORE regulators to ACK, log an ADC sweep |
+| `power_off` | stop any run, restore rail setpoints, pulse chip then FPGA reset, disable VCORE2, VCORE1, VCORE0, VIO, forget the staged ELF |
+| `set_voltage rail volts` | `rail set` with the slot's `--rail-limits`; refused with `RAIL_SHARED` if that rail is fed from PMIC0; firmware also enforces PCB bounds |
+| `read_voltage ch` | TLA2024 reading in volts; channels 0-2 VCORE0-2 at the load, 3 VIO, 4-6 regulator outputs, 7 VIO LDO |
+| `read_current ch` | PAC1952 reading in amps; channels 0-2 VCORE0-2, 3 VIO |
 | `set_frequency` | **unsupported** until a clock path exists |
 | `program_fpga bitstream` | `openocd -f cfg [-c "adapter serial …"] -c "init; pld load 0 {bit}; shutdown"`, then wait for `DONE` on GPIO7, then release chip reset |
 | `program_soc elf` | validates and stages the ELF (uart_tsi loads at `start`) |
@@ -52,7 +53,7 @@ process; the daemon does the work.
 | Step | fl-agent calls | Daemon does | Hardware state afterwards |
 |---|---|---|---|
 | 0 | `discover` (at agent start and on health checks) | opens the RP2350 port by serial, `info`, `scan`, `fpga done`, probes `openocd --version` and `uart_tsi` on PATH | unchanged |
-| 1 | `power_on` | `ping`, `reset fpga release`, `reset chip release`, `rail snapshot`, `scan`; fails `PMIC_MISSING` unless `vcore0..2` all ACK | resets released, rail baseline recorded |
+| 1 | `power_on` | `ping`, both resets released, `coresel set` per `--core-sel`, `power off` for regulators no rail uses, `power on` for the rest, `RAIL_SWITCHED_OFF` if an enable still reads low, 50 ms settle, `rail snapshot`, `scan` (`PMIC_MISSING` unless `vcore0..2` ACK), `sense all` into the log | rails up on the configured regulators, baseline recorded |
 | 2 | `program_fpga <bit>` (skipped if the agent's cache says the bitstream is already loaded and `force_reflash` is false) | kills any run, runs OpenOCD (default 180 s budget), polls `fpga done` until `1` (default 5 s) or `FPGA_NOT_DONE`, then `reset chip release` | FPGA configured, `DONE` high |
 | 3 | `set_voltage r v` (per shmoo point, if any) | `rail set r round(v×1000) min max` | setpoint changed, or unchanged on any error |
 | 4 | `program_soc <elf>` | checks the file exists and starts with `\x7fELF`, checks `--tsi-tty` and the `uart_tsi` binary are present, remembers the path | unchanged |
@@ -60,7 +61,7 @@ process; the daemon does the work.
 | 6 | `read_uart` (polled every 20 ms) | returns and clears the buffer, base64 over the socket, raw bytes on stdout | — |
 | 7 | `wait_for_completion` | blocks until `uart_tsi` exits; its exit status is the program's `tohost` code | program finished |
 | 8 | `stop` | SIGTERM then SIGKILL the `uart_tsi` process group, `reset chip pulse 50` | chip reset, FPGA still configured |
-| 9 | `power_off` | `stop` + `rail restore all` + `reset chip pulse 50` + `reset fpga pulse 50`; forgets the staged ELF | rails back at the step-1 baseline, both resets pulsed |
+| 9 | `power_off` | `stop` + `rail restore all` + `reset chip pulse 50` + `reset fpga pulse 50` + `power off all`; forgets the staged ELF | setpoints back at the step-1 baseline, both resets pulsed, chip rails and VIO disabled; FPGA power untouched |
 
 A shmoo repeats steps 3-8 per point. `program_fpga` deliberately does not run `power_on`'s
 checks and `power_on` deliberately does not touch the FPGA, so the agent can keep a programmed
@@ -153,6 +154,7 @@ placeholders; on the bench you type them. Flags not given fall back to the defau
 | `--openocd-timeout S` | `180` | `program-fpga` |
 | `--fpga-done-timeout S` | `5` | `program-fpga`; wait for `DONE` after OpenOCD exits |
 | `--rail-limits SPEC` | none | `set-voltage` (required); `MIN-MAX[,MIN-MAX…]` in mV, `-` for a rail that may not be changed |
+| `--core-sel SPEC` | none (hardware default = `shared,shared`) | `power-on`; which regulator feeds VCORE1,VCORE2: `own` or `shared` each, `-` to leave one alone. `shared` means PMIC0, the 20 A regulator at 0x45 |
 | `--mcu-baud N` | `115200` | ignored by USB CDC; present for completeness |
 
 Subcommands and what they print on success:
@@ -171,15 +173,16 @@ Exit status is 0 on success and 1 on any error, with `CODE: message [details-jso
 That is exactly the contract `fl_agent.hardware.lilikoi.LilikoiBoardBackend` parses.
 
 `discover` output keys: `backend` (`lilikoi`), `mcu_port`, the firmware `info` keys
-(`fw proto board uid sertl rails pcb_min_mv pcb_max_mv`), `i2c_<device>` presence flags and
-`i2c_found`/`i2c_expected`, `fpga_done`, `openocd` (version line or `missing`), `uart_tsi`
-(`found` or `missing`), `tsi_tty`.
+(`fw proto board uid sertl rails vsense isense pcb_min_mv pcb_max_mv`), `i2c_<device>`
+presence flags and `i2c_found`/`i2c_expected`, `fpga_done`, `power_<rail>_en` levels and
+`power_held_low`, `coresel_sel1/2`, `coresel_vcore1_src`/`coresel_vcore2_src`, `openocd`
+(version line or `missing`), `uart_tsi` (`found` or `missing`), `tsi_tty`.
 
 ## Error codes
 
 Host-side codes. Firmware codes (`RANGE`, `UNREPRESENTABLE`, `PCB_BOUND`, `FAULT`,
-`READBACK`, `I2C`, `NO_SNAPSHOT`, `BAD_RAIL`, `UNSUPPORTED`, `BAD_REQUEST`) pass through
-unchanged with `{"command": …}` in details; see the
+`READBACK`, `I2C`, `NO_SNAPSHOT`, `BAD_RAIL`, `BAD_CHANNEL`, `TIMEOUT`, `BAD_REQUEST`) pass
+through unchanged with `{"command": …}` in details; see the
 [firmware reference](../fletcherlake/LILIKOI.md#error-codes).
 
 | Code | Raised by | Meaning |
@@ -190,9 +193,12 @@ unchanged with `{"command": …}` in details; see the
 | `MCU_NOT_FOUND`, `MCU_AMBIGUOUS` | port lookup | no, or more than one, USB serial device with that serial number |
 | `MCU_OPEN_FAILED`, `MCU_IO`, `MCU_TIMEOUT`, `MCU_CLOSED` | serial link | open failed, read/write error, no matching reply in time. The link is reopened on the next call |
 | `PMIC_MISSING` | `power_on` | one or more of `vcore0..2` did not ACK; `details.scan` has the full presence map |
+| `RAIL_SWITCHED_OFF` | `power_on` | a regulator the configuration needs has its enable held low by DIP switch SW6 or SW17; `details.status` names it |
+| `BAD_CORE_SEL` | any | `--core-sel` was not `own`/`shared`/`-` per rail |
+| `RAIL_SHARED` | `set_voltage` | rail 1 or 2 is fed from PMIC0, so its own regulator is idle; either set `core_sel` to `own` for it or drive rail 0 |
 | `POWER_OFF_INCOMPLETE` | `power_off` | resets were pulsed but `rail restore all` failed; message says why |
 | `NO_RAIL_LIMITS`, `BAD_RAIL_LIMITS` | `set_voltage` | the slot gave no (or malformed) limits for that rail. Limits are mandatory |
-| `UNSUPPORTED` | `set_frequency`, and the firmware for `sense` | no hardware path yet (standins) |
+| `UNSUPPORTED` | `set_frequency` | no hardware path yet (standin) |
 | `NO_BITSTREAM`, `BAD_PATH`, `NO_OPENOCD_CFG` | `program_fpga` | missing file, braces/newlines in the path, or no `--openocd-cfg` |
 | `OPENOCD_START_FAILED`, `OPENOCD_TIMED_OUT`, `OPENOCD_FAILED` | `program_fpga` | exec failed, exceeded `--openocd-timeout`, or non-zero exit (last 4000 chars of output in details) |
 | `FPGA_NOT_DONE` | `program_fpga` | OpenOCD succeeded but GPIO7 never went high |
@@ -255,8 +261,13 @@ Keep these consistent between the two sides:
   `/Library/Application Support/fl/lilikoi` for that reason.
 - One agent per RP2350. The daemon is single-instance per MCU, but two agents pointing at the
   same serial would fight over the port.
-- Only ops with a hardware path work today. Voltage shmoo runs; frequency shmoo and sense
-  readback fail at that step until their standins are filled.
+- `core_sel` belongs in `device_mapping` and on the `power_on` command line. `shared,shared`
+  is the board default and the designer's intent (every VCORE from the 20 A regulator); with it
+  `power_on` leaves PMIC1/2 disabled and `set_voltage` on rails 1 and 2 fails with `RAIL_SHARED`,
+  since those are physically rail 0. Current chips use a single VCORE, so this is the normal
+  configuration; `own` is for a future multi-VCORE part. Note the selector FETs did not conduct
+  in either position on the first board (see the firmware reference).
+- Only `set_frequency` lacks a hardware path today; frequency shmoo fails at that step.
 
 ## Install on a Mac Mini
 
@@ -338,12 +349,12 @@ which `site` then skips; `chflags nohidden .venv/lib/python3.14/site-packages/*.
 
 | Tag | Where | What it blocks | What fills it |
 |---|---|---|---|
-| `power-enable` | `lilikoi.c`, `daemon.py` | real power sequencing: `power_on` only releases resets and checks the PMIC ACKs; `power_off` leaves rails energised | rail-enable GPIOs or PMIC enable registers from the schematic |
-| `sense-parts` | `pmic.c`, `lilikoi.c`, `daemon.py` | `read_voltage`, `read_current` | part numbers and register maps at I2C `0x10/0x1f/0x48/0x49` |
+| ~~`power-enable`~~ | resolved 2026-10-16 from the schematic | — | GPIO22-25 drive the enables open-drain; firmware `power`, daemon `power_on`/`power_off` |
+| ~~`sense-parts`~~ | resolved 2026-10-16 from the schematic | — | TLA2024 at 0x48/0x49, PAC1952T-2 at 0x10/0x1f, 5 mΩ shunts; verified against the regulator setpoints on hardware |
 | `clock-source` | `daemon.py` | `set_frequency`, so frequency shmoo | the clock path: FPGA PLL reprogramming, external generator, or a firmware command |
 | `pcb-bounds` | `pmic.h` | nothing functionally; the 400-1200 mV defaults are a guess | VCORE trace/load ratings, set with `-DLILIKOI_PCB_RAIL_*_MV` |
 | ~~`jtag-adapter`~~ | resolved 2026-10-16 | — | the board's FT2232H (`0403:6010`, product "nonDigilent FletcherLake") carries JTAG on channel B; the cfg now reflects it and finds IDCODE `0x0364c093` at 10 MHz |
-| `uart-tsi-port` | `examples/cluster-board.yaml` | `start` on real hardware | which tty is FPGA D23/D24. Best guess: FT2232H channel A (`/dev/cu.usbserial-FL810398FE310`), since channel B is JTAG; confirm with a bitstream |
+| `uart-tsi-port` | `examples/cluster-board.yaml` | `start` on real hardware | **resolved 2026-10-22**: D23/D24 are FT2232H channel A (`/dev/cu.usbserial-FL810398FE310`); its EEPROM was switched from 245 FIFO to UART mode and UART-TSI round-trips to the FPGA were verified (`ftdi-eeprom/README.md`). The second board will need the same one-byte change if it ships with the same EEPROM image |
 | ~~`mcu-serial`, `jtag-serial`~~ | resolved 2026-10-16 for the first board | — | `CED352E2D2D85AFF` (RP2350) and `FL810398FE31` (FT2232H); each further board needs its own pair |
 | `chip`, `chip-limits` | `examples/cluster-board.yaml` | correct job matching and safe voltages | the installed chip's name as jobs request it, and its approved mV range per rail |
 
@@ -357,8 +368,11 @@ which `site` then skips; `chflags nohidden .venv/lib/python3.14/site-packages/*.
 - Shmoo voltages arrive as floats; they are rounded to whole mV and must land on a
   regulator step (5 mV on VCORE1/2; 1.25/2.5/5 mV on VCORE0 depending on its range).
 - `power_on` is strict: a board with the PMIC unpopulated fails every job at step 1 with
-  `PMIC_MISSING`. That is intended for production; for such a bench board use `mcu`
+  `PMIC_MISSING`, and one whose DIP switch holds a needed enable low fails with
+  `RAIL_SWITCHED_OFF`. That is intended for production; for such a bench board use `mcu`
   passthrough commands instead.
+- `power_off` disables the chip's VCORE rails and VIO. The FPGA's own rails are not under
+  firmware control, so a cached bitstream survives between jobs.
 
 ## Troubleshooting
 
@@ -368,6 +382,9 @@ which `site` then skips; `chflags nohidden .venv/lib/python3.14/site-packages/*.
 | `MCU_NOT_FOUND` | `lilikoi --mcu /dev/cu.usbmodemXXXX discover` to bypass serial lookup; `picotool info` for the real serial; check the board is not in BOOTSEL mode |
 | `MCU_TIMEOUT` on every call | wrong firmware on the RP2350 (a legacy console image prints prompts, not tokens); reflash `lilikoi.uf2` |
 | `PMIC_MISSING` | `lilikoi … mcu scan` for the per-device map; check the PMIC bus is powered |
+| `RAIL_SWITCHED_OFF` | open the named position on SW6 (VIO, VCORE0) or SW17 (VCORE1, VCORE2); `mcu power status` shows the live net levels |
+| `RAIL_SHARED` on `set_voltage` | the slot's `core_sel` says that rail rides on PMIC0; change it to `own` for that rail or shmoo rail 0 |
+| `read_voltage 1` or `2` returns ~0 or negative while rail 0 reads fine | the CORE_SEL P-FET mux is not conducting; see the firmware reference's note on rail enables and CORE_SEL |
 | `OPENOCD_FAILED` | `details.output` holds the tail of OpenOCD's log; most often adapter not found (wrong cfg interface or missing `--jtag-serial`) or IDCODE mismatch |
 | `FPGA_NOT_DONE` | bitstream for another part, or `DONE` not wired to GPIO7 on this board revision; compare `mcu fpga done` with the FPGA's DONE test point |
 | `wait_for_completion` returns `exit_code` 1 within a second of `start` | `<mcu>.uart_tsi.log`: uart_tsi exits 1 when it cannot open `--tsi-tty`, the ELF fails to load, or `+selfcheck` readback mismatches, which is indistinguishable from a program that returned 1. The log says which; run `uart_tsi` by hand to confirm |

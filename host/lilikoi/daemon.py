@@ -30,6 +30,7 @@ ELF_MAGIC = b"\x7fELF"
 MAX_SOCKET_PATH = 100
 VCORE_RAILS = ("vcore0", "vcore1", "vcore2")
 RESET_PULSE_MS = "50"
+RAIL_SETTLE_SECONDS = 0.05
 
 
 def safe_name(identifier: str) -> str:
@@ -89,29 +90,52 @@ class Board:
             info = await self.mcu(settings, "info")
             scan = await self.mcu(settings, "scan")
             done = await self.mcu(settings, "fpga", "done")
+            power = await self.mcu(settings, "power", "status")
+            coresel = await self.mcu(settings, "coresel", "get")
         result: dict[str, str] = {"backend": "lilikoi", "mcu_port": self._mcu_port or ""}
         result.update(info)
         result.update({f"i2c_{k}": v for k, v in scan.items()})
         result["fpga_done"] = done.get("done", "?")
+        result.update({f"power_{k}": v for k, v in power.items()})
+        result.update({f"coresel_{k}": v for k, v in coresel.items()})
         result["openocd"] = await openocd.version(settings.openocd)
         result["uart_tsi"] = "found" if shutil.which(settings.uart_tsi) else "missing"
         result["tsi_tty"] = settings.tsi_tty or ""
         return {k: str(v) for k, v in result.items()}
 
     async def power_on(self, settings: Settings, args: dict[str, Any]) -> None:
-        """Must leave an already-programmed FPGA alone: only release resets and check rails."""
+        """Must leave an already-programmed FPGA alone: resets, CORE_SEL, rail enables, checks."""
         async with self._op_lock:
             await self.mcu(settings, "ping")
             await self.mcu(settings, "reset", "fpga", "release")
             await self.mcu(settings, "reset", "chip", "release")
+            # CORE_SEL decides whether VCORE1/2 come from their own regulators or from PMIC0.
+            for index, source in enumerate(settings.core_sel[:2]):
+                if source:
+                    await self.mcu(settings, "coresel", "set", index + 1, source)
+            coresel = await self.mcu(settings, "coresel", "get")
+            # Only the regulators that actually feed something get enabled; an unselected
+            # regulator is held off so its body-diode path cannot fight the selected one.
+            wanted = ["vio", "vcore0"] + [f"vcore{n}" for n in (1, 2) if coresel.get(f"vcore{n}_src") == "own"]
+            unused = [f"vcore{n}" for n in (1, 2) if f"vcore{n}" not in wanted]
+            if unused:
+                await self.mcu(settings, "power", "off", ",".join(unused))
+            status = await self.mcu(settings, "power", "on", ",".join(wanted))
+            switched_off = [rail for rail in wanted if status.get(f"{rail}_en") != "1"]
+            if switched_off:
+                raise LilikoiError(
+                    "RAIL_SWITCHED_OFF",
+                    f"enable held low by a DIP switch (SW6/SW17): {', '.join(switched_off)}",
+                    status=status,
+                )
+            await asyncio.sleep(RAIL_SETTLE_SECONDS)
             await self.mcu(settings, "rail", "snapshot")
             scan = await self.mcu(settings, "scan")
             missing = [rail for rail in VCORE_RAILS if scan.get(rail) != "1"]
             if missing:
                 raise LilikoiError("PMIC_MISSING", f"regulators not responding: {', '.join(missing)}", scan=scan)
-            # STANDIN(power-enable): no rail-enable GPIOs are known, so nothing is switched on
-            # here.  When they are, add `power on` in the firmware and call it before the scan.
-            logger.info("power_on: resets released, %s rails snapshotted", scan.get("found"))
+            sense = await self.mcu(settings, "sense", "all", timeout=5)
+            logger.info("power_on: coresel %s; power %s; sense %s", coresel, status, sense)
 
     async def power_off(self, settings: Settings, args: dict[str, Any]) -> None:
         """Reset the platform: stop execution, restore rails, pulse both resets."""
@@ -124,7 +148,8 @@ class Board:
                 errors.append(f"rail restore: {error.code} {error.message}")
             await self.mcu(settings, "reset", "chip", "pulse", RESET_PULSE_MS)
             await self.mcu(settings, "reset", "fpga", "pulse", RESET_PULSE_MS)
-            # STANDIN(power-enable): rails stay energised; add `power off` once enables are known.
+            # Chip rails off (vcore2, vcore1, vcore0, then vio).  FPGA power is not ours.
+            await self.mcu(settings, "power", "off", "all")
             self._staged_elf = None
             if errors:
                 raise LilikoiError("POWER_OFF_INCOMPLETE", "; ".join(errors))
@@ -136,16 +161,25 @@ class Board:
         if limits is None:
             raise LilikoiError("NO_RAIL_LIMITS", f"no chip voltage limits configured for rail {rail}")
         async with self._op_lock:
+            if rail in (1, 2):
+                coresel = await self.mcu(settings, "coresel", "get")
+                if coresel.get(f"vcore{rail}_src") != "own":
+                    raise LilikoiError(
+                        "RAIL_SHARED",
+                        f"vcore{rail} is fed from PMIC0 (rail 0), so its own regulator is idle; "
+                        f"set core_sel to own for this rail or change rail 0",
+                        coresel=coresel,
+                    )
             return await self.mcu(settings, "rail", "set", rail, millivolts, limits[0], limits[1])
 
     async def read_voltage(self, settings: Settings, args: dict[str, Any]) -> float:
-        # STANDIN(sense-parts): firmware answers UNSUPPORTED until the VSENSE parts are known.
+        # Channels: 0-2 VCORE0-2 at the load, 3 VIO, 4-6 PMIC0-2 regulator outputs, 7 VIO LDO.
         async with self._op_lock:
             values = await self.mcu(settings, "sense", "v", int(args["channel"]))
         return float(values["mv"]) / 1000
 
     async def read_current(self, settings: Settings, args: dict[str, Any]) -> float:
-        # STANDIN(sense-parts): firmware answers UNSUPPORTED until the ISENSE parts are known.
+        # Channels: 0-2 VCORE0-2, 3 VIO (5 mOhm shunts, PAC1952).
         async with self._op_lock:
             values = await self.mcu(settings, "sense", "i", int(args["channel"]))
         return float(values["ma"]) / 1000

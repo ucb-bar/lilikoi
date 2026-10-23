@@ -6,23 +6,24 @@ boards:
   - board_id: fletcherlake-0
     backend: lilikoi
     num_vrails: 3
-    num_vsense: 2
-    num_isense: 2
+    num_vsense: 8                    # 0-2 VCORE0-2 at the load, 3 VIO, 4-6 regulator outputs, 7 VIO LDO
+    num_isense: 4                    # 0-2 VCORE0-2, 3 VIO
     clock_source: fpga
     fpgas: [{model: xc7k160t}]
     socs: [{name: dsp24}]            # STANDIN(chip): name the installed chip as Baremetal IDE does
     firmware_timeout_seconds: 7200   # wait_for_completion shares this deadline; >= longest job
     device_mapping:
       mcu: "CED352E2D2D85AFF"                     # RP2350 USB serial of the first board (verified 2026-10-16); `lilikoi discover` shows it
-      tsi_tty: "/dev/cu.usbserial-FL810398FE310"  # STANDIN(uart-tsi-port): FT2232H channel A is the likely UART-TSI path; unverified until a bitstream runs
+      tsi_tty: "/dev/cu.usbserial-FL810398FE310"  # FT2232H channel A; EEPROM switched to UART mode 2026-10-22 and UART-TSI verified (see host/ftdi-eeprom/README.md)
       jtag_serial: "FL810398FE31"                 # on-board FT2232H serial (verified 2026-10-16); omit the flag if only one board is attached
       openocd_cfg: "/opt/fl/lilikoi/openocd/fletcherlake.cfg"
       uart_tsi: "/opt/fl/lilikoi/bin/uart_tsi"
       rail_limits: "650-900,650-900,650-900"      # STANDIN(chip-limits): approved mV range per rail for THIS chip
+      core_sel: "shared,shared"                   # VCORE1,VCORE2 source. Board default and designer intent: shared (PMIC0). Current chips use only VCORE0; `own` enables PMIC1/2
       run_dir: "/Library/Application Support/fl/lilikoi"
     firmware_commands:
       discover:            [lilikoi, --mcu, "{mcu}", --run-dir, "{run_dir}", --tsi-tty, "{tsi_tty}", --uart-tsi, "{uart_tsi}", --openocd-cfg, "{openocd_cfg}", discover]
-      power_on:            [lilikoi, --mcu, "{mcu}", --run-dir, "{run_dir}", power-on]
+      power_on:            [lilikoi, --mcu, "{mcu}", --run-dir, "{run_dir}", --core-sel, "{core_sel}", power-on]
       power_off:           [lilikoi, --mcu, "{mcu}", --run-dir, "{run_dir}", power-off]
       set_voltage:         [lilikoi, --mcu, "{mcu}", --run-dir, "{run_dir}", --rail-limits, "{rail_limits}", set-voltage, "{rail}", "{volts}"]
       read_voltage:        [lilikoi, --mcu, "{mcu}", --run-dir, "{run_dir}", read-voltage, "{channel}"]

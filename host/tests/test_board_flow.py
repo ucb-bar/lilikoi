@@ -1,6 +1,7 @@
 """End-to-end through the real CLI, daemon, and serial link against the fake RP2350."""
 
 import json
+import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -11,7 +12,8 @@ def test_full_job_flow(board) -> None:
     discovered = json.loads(board("discover").stdout)
     assert discovered["backend"] == "lilikoi"
     assert all(isinstance(k, str) and isinstance(v, str) for k, v in discovered.items())
-    assert discovered["i2c_found"] == "7" and discovered["fpga_done"] == "0"
+    assert discovered["i2c_found"] == "8" and discovered["fpga_done"] == "0"
+    assert discovered["power_vio_en"] == "1" and discovered["coresel_vcore1_src"] == "shared"
 
     board("power-on")
     board("program-fpga", str(board.bitstream))
@@ -81,10 +83,60 @@ def test_voltage_limits_are_enforced(board) -> None:
     assert "mv=800" in board("mcu", "rail", "get", "1").stdout.decode()
 
 
-def test_unsupported_operations_fail_explicitly(board) -> None:
-    for op, arg in (("read-voltage", "0"), ("read-current", "0"), ("set-frequency", "1000000")):
-        failed = board(op, arg, check=False)
-        assert failed.returncode == 1 and b"UNSUPPORTED" in failed.stderr, (op, failed.stderr)
+def test_set_frequency_is_unsupported(board) -> None:
+    failed = board("set-frequency", "1000000", check=False)
+    assert failed.returncode == 1 and b"UNSUPPORTED" in failed.stderr
+
+
+def test_sense_readback_follows_power_and_core_sel(board) -> None:
+    # Before power_on nothing is held low, so the fake's regulators run at their 800 mV defaults.
+    assert float(board("read-voltage", "4").stdout) == 0.8          # PMIC0 output
+    board("power-on")                                              # core_sel own,own from the fixture
+    assert float(board("read-voltage", "1").stdout) == 0.8          # VCORE1 at the load, own regulator
+    assert float(board("read-current", "1").stdout) == 0.5
+    board("set-voltage", "1", "0.75")
+    assert float(board("read-voltage", "1").stdout) == 0.75
+    assert float(board("read-voltage", "0").stdout) == 0.8          # rail 0 untouched
+    board("power-off")                                             # restores setpoints and drops the enables
+    assert float(board("read-voltage", "1").stdout) == 0.0
+    assert float(board("read-current", "1").stdout) == 0.0
+    status = board("mcu", "power", "status").stdout.decode()
+    assert "held_low=vio,vcore0,vcore1,vcore2" in status
+    bad = board("read-voltage", "8", check=False)
+    assert bad.returncode == 1 and b"BAD_CHANNEL" in bad.stderr
+
+
+def test_shared_core_sel_disables_unused_regulators_and_refuses_rail_writes(board) -> None:
+    board("--core-sel", "shared,shared", "power-on")
+    status = board("mcu", "power", "status").stdout.decode()
+    assert "vcore1_en=0" in status and "vcore2_en=0" in status and "vcore0_en=1" in status
+    # VCORE1 at the load follows PMIC0 now.
+    assert float(board("read-voltage", "1").stdout) == 0.8
+    shared = board("--core-sel", "shared,shared", "set-voltage", "1", "0.75", check=False)
+    assert shared.returncode == 1 and b"RAIL_SHARED" in shared.stderr
+    board("--core-sel", "shared,shared", "set-voltage", "0", "0.7")  # fake vcore0 steps 1.25 mV: max 718 mV
+    assert float(board("read-voltage", "1").stdout) == 0.7
+    board("power-off")
+
+
+def test_power_on_detects_dip_switch_holding_an_enable_low(fake_env, tmp_path) -> None:
+    import subprocess
+    env = dict(fake_env)
+    env["FAKE_MCU_SWITCH_OFF"] = "vcore1"
+    process = subprocess.Popen([sys.executable, "-m", "lilikoi.fakes.fake_mcu"], stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL, env=env, text=True)
+    port = process.stdout.readline().strip()
+    base = [sys.executable, "-m", "lilikoi", "--mcu", port, "--run-dir", str(tmp_path / "run")]
+    try:
+        failed = subprocess.run([*base, "--core-sel", "own,own", "power-on"], capture_output=True, env=env, timeout=30)
+        assert failed.returncode == 1 and b"RAIL_SWITCHED_OFF" in failed.stderr and b"vcore1" in failed.stderr
+        # With VCORE1 fed from PMIC0 its own regulator is not needed, so the switch does not matter.
+        ok = subprocess.run([*base, "--core-sel", "shared,own", "power-on"], capture_output=True, env=env, timeout=30)
+        assert ok.returncode == 0, ok.stderr
+    finally:
+        subprocess.run([*base, "shutdown"], capture_output=True, env=env, timeout=30)
+        process.terminate()
+        process.wait(timeout=5)
 
 
 def test_bad_inputs(board) -> None:

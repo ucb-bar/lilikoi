@@ -52,6 +52,7 @@ def board(fake_mcu: str, fake_env: dict[str, str], tmp_path: Path):
         "--openocd", str(FAKES / "fake_openocd.py"),
         "--openocd-cfg", str(CFG),
         "--rail-limits", "650-900,650-900,650-900",
+        "--core-sel", "own,own",
     ]
 
     def run(*args: str, check: bool = True, **kwargs) -> subprocess.CompletedProcess:

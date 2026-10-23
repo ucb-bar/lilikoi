@@ -35,3 +35,9 @@ host/uart_tsi/uart_tsi
 host/**/__pycache__/
 host/*.egg-info/
 host/.pytest_cache/
+
+# Bitstreams are build products from the george repo (copy them in, don't commit them)
+*.bit
+
+# FTDI EEPROM backups are small and must be kept (overrides *.bin above)
+!host/ftdi-eeprom/*.bin
