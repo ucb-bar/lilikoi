@@ -18,5 +18,8 @@ lilikoi = "lilikoi.cli:main"
 [tool.setuptools.packages.find]
 include = ["lilikoi*"]
 
+[tool.setuptools.package-data]
+lilikoi = ["py.typed"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]

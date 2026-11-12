@@ -1,7 +1,8 @@
-# One Fletcher Lake slot for fl-agent's cluster.yaml (see fletcherlake-scheduler
-# docs/macos-operations.md#firmware-adapter-contract).  Every chip-specific value lives
-# here in device_mapping and reaches the lilikoi CLI as a {placeholder}; the daemon and
-# firmware hold no configuration.  Swapping the chip is `fl cluster setup reconfigure`.
+# One Fletcher Lake slot for fl-agent's cluster overrides (see fletcherlake-scheduler
+# docs/macos-operations.md#lilikoi-backend).  Every chip-specific value lives here in
+# device_mapping and reaches the daemon with every request; the daemon and firmware hold no
+# configuration.  Swapping the chip is `fl cluster setup reconfigure`.  Paths assume the
+# scheduler checkout at /opt/fl with this repo as its packages/lilikoi submodule.
 boards:
   - board_id: fletcherlake-0
     backend: lilikoi
@@ -10,28 +11,14 @@ boards:
     num_isense: 4                    # 0-2 VCORE0-2, 3 VIO
     clock_source: fpga
     fpgas: [{model: xc7k160t}]
-    socs: [{name: dsp24}]            # STANDIN(chip): name the installed chip as Baremetal IDE does
+    socs: [{name: dsp25}]            # STANDIN(chip): name the installed chip as job files request it
     firmware_timeout_seconds: 7200   # wait_for_completion shares this deadline; >= longest job
     device_mapping:
       mcu: "CED352E2D2D85AFF"                     # RP2350 USB serial of the first board (verified 2026-10-16); `lilikoi discover` shows it
       tsi_tty: "/dev/cu.usbserial-FL810398FE310"  # FT2232H channel A; EEPROM switched to UART mode 2026-10-22 and UART-TSI verified (see host/ftdi-eeprom/README.md)
-      jtag_serial: "FL810398FE31"                 # on-board FT2232H serial (verified 2026-10-16); omit the flag if only one board is attached
-      openocd_cfg: "/opt/fl/lilikoi/openocd/fletcherlake.cfg"
-      uart_tsi: "/opt/fl/lilikoi/bin/uart_tsi"
+      jtag_serial: "FL810398FE31"                 # on-board FT2232H serial (verified 2026-10-16); omit if only one board is attached
+      openocd_cfg: "/opt/fl/packages/lilikoi/host/openocd/fletcherlake.cfg"
+      uart_tsi: "/opt/fl/packages/lilikoi/host/uart_tsi/uart_tsi"   # built with make -C .../uart_tsi RISCV=...
       rail_limits: "650-900,650-900,650-900"      # STANDIN(chip-limits): approved mV range per rail for THIS chip
       core_sel: "shared,shared"                   # VCORE1,VCORE2 source. Board default and designer intent: shared (PMIC0). Current chips use only VCORE0; `own` enables PMIC1/2
       run_dir: "/Library/Application Support/fl/lilikoi"
-    firmware_commands:
-      discover:            [lilikoi, --mcu, "{mcu}", --run-dir, "{run_dir}", --tsi-tty, "{tsi_tty}", --uart-tsi, "{uart_tsi}", --openocd-cfg, "{openocd_cfg}", discover]
-      power_on:            [lilikoi, --mcu, "{mcu}", --run-dir, "{run_dir}", --core-sel, "{core_sel}", power-on]
-      power_off:           [lilikoi, --mcu, "{mcu}", --run-dir, "{run_dir}", power-off]
-      set_voltage:         [lilikoi, --mcu, "{mcu}", --run-dir, "{run_dir}", --rail-limits, "{rail_limits}", set-voltage, "{rail}", "{volts}"]
-      read_voltage:        [lilikoi, --mcu, "{mcu}", --run-dir, "{run_dir}", read-voltage, "{channel}"]
-      read_current:        [lilikoi, --mcu, "{mcu}", --run-dir, "{run_dir}", read-current, "{channel}"]
-      set_frequency:       [lilikoi, --mcu, "{mcu}", --run-dir, "{run_dir}", set-frequency, "{hz}"]
-      program_fpga:        [lilikoi, --mcu, "{mcu}", --run-dir, "{run_dir}", --openocd-cfg, "{openocd_cfg}", --jtag-serial, "{jtag_serial}", program-fpga, "{bitstream}"]
-      program_soc:         [lilikoi, --mcu, "{mcu}", --run-dir, "{run_dir}", --tsi-tty, "{tsi_tty}", --uart-tsi, "{uart_tsi}", program-soc, "{elf}"]
-      start:               [lilikoi, --mcu, "{mcu}", --run-dir, "{run_dir}", --tsi-tty, "{tsi_tty}", --uart-tsi, "{uart_tsi}", start]
-      stop:                [lilikoi, --mcu, "{mcu}", --run-dir, "{run_dir}", stop]
-      read_uart:           [lilikoi, --mcu, "{mcu}", --run-dir, "{run_dir}", read-uart]
-      wait_for_completion: [lilikoi, --mcu, "{mcu}", --run-dir, "{run_dir}", wait-for-completion]

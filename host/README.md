@@ -208,65 +208,50 @@ through unchanged with `{"command": …}` in details; see the
 
 ## Connecting to the scheduler
 
-Nothing in `fletcherlake-scheduler` changes. A board slot with `backend: lilikoi` makes
-fl-agent construct `LilikoiBoardBackend(firmware_commands, firmware_timeout_seconds,
-device_mapping)` (see `fl_agent/service.py`), and every op becomes one argv from
-`firmware_commands` with `{placeholders}` filled from `device_mapping` plus the op's own
-`{rail} {volts} {channel} {hz} {bitstream} {elf}`. `examples/cluster-board.yaml` is a complete
-slot written against that contract; `tests/test_scheduler_contract.py` drives the real backend
-class through it.
+lilikoi is vendored into `fletcherlake-scheduler` as the git submodule `packages/lilikoi`, and
+fl-agent's `LilikoiBoardBackend` (`packages/fl-agent/fl_agent/hardware/lilikoi.py`) is a client
+of the daemon in this package: it imports `lilikoi.client.request_async` and talks to the
+per-board daemon over its unix socket from inside the agent process. No argv templates and no
+separate install of `lilikoi` are involved; the scheduler's pixi environment carries the
+package. A board slot is `backend: lilikoi` plus a `device_mapping` of the board identity and
+tool paths (`examples/cluster-board.yaml`, and `examples/cluster-lilikoi.yaml` in the scheduler
+repo). `tests/test_scheduler_contract.py` drives the real backend class against the fake board
+when run from the scheduler checkout (`pixi run pytest packages/lilikoi/host/tests`).
 
-1. **Install the tooling** ([below](#install-on-a-mac-mini)) and flash the firmware.
-2. **Put `lilikoi` where the agent can exec it.** Under launchd the agent's PATH is only
-   `/opt/homebrew/bin` and `/usr/local/bin`. Either install the package into one of those
-   prefixes or make the first element of every `firmware_commands` entry an absolute path.
-3. **Fill the slot.** Copy the board from `examples/cluster-board.yaml` into the cluster
-   config and replace the `STANDIN` values: `mcu` (from `lilikoi discover` or `picotool info`),
-   `tsi_tty`, `jtag_serial` (drop the `--jtag-serial` flag entirely if there is one cable),
-   absolute `openocd_cfg` and `uart_tsi` paths, `run_dir`, and `rail_limits` approved for the
-   installed chip. Set `socs[].name` and `fpgas[].model` to whatever job files will request in
-   `resource_constraints`.
-4. **Bench run without launchd.** The scheduler's `examples/init_simulation.py` refuses
-   non-mock boards, so write and confirm the config directly, then run the agent:
+`device_mapping` keys: `mcu` (RP2350 serial, required), `run_dir`, and any CLI setting by its
+flag name (`tsi_tty`, `uart_tsi`, `openocd`, `openocd_cfg`, `jtag_serial`, `rail_limits`,
+`core_sel`, `tsi_baud`, `openocd_timeout`, `fpga_done_timeout`, `selfcheck`). The backend
+rejects unknown keys at agent start.
 
-   ```sh
-   cd fletcherlake-scheduler
-   pixi run python - <<'PY'
-   import yaml
-   from pathlib import Path
-   from fl_common.models import ClusterConfig
-   from fl_agent.configuration import write_config, confirm_config
-   root = Path("/tmp/fl-bench")
-   cfg = ClusterConfig.model_validate(yaml.safe_load(Path("/path/to/my-cluster.yaml").read_text()))
-   write_config(root, cfg); confirm_config(root)
-   PY
-   pixi run fl-agent --state-root /tmp/fl-bench --runtime-root /tmp/fl-bench/run
-   ```
-
-   In another shell: `export FL_AGENT_SOCKET=/tmp/fl-bench/run/agent.sock`, then
-   `pixi run fl cluster status` should show the board, and `pixi run fl job submit job.yaml`
-   runs one. The agent calls `discover` first, so a wrong `mcu` or a missing PMIC shows up
-   before any job.
-5. **Production.** Follow `docs/macos-operations.md`: `fl cluster setup init overrides.yaml
-   --scheduler …`, then `fl cluster setup confirm /opt/fl`. The overrides file carries the
-   same slot. Swapping chips later is `setup reconfigure --config`, which drains the agent,
-   validates the new file and restarts it.
+1. **Build the tools on the Mac.** Flash the firmware ([below](#install-on-a-mac-mini)), build
+   `uart_tsi` inside the submodule (`make -C /opt/fl/packages/lilikoi/host/uart_tsi RISCV=…`)
+   and `brew install open-ocd`. `openocd/fletcherlake.cfg` is used in place from the submodule.
+2. **Fill the slot.** Copy the board from `examples/cluster-board.yaml` into the overrides file
+   and replace the `STANDIN` values: `mcu` (from `lilikoi discover` or `picotool info`),
+   `tsi_tty`, `jtag_serial` (omit it if there is one cable), `uart_tsi` and `openocd_cfg`
+   paths, `run_dir`, and `rail_limits` approved for the installed chip. Set `socs[].name` and
+   `fpgas[].model` to whatever job files will request in `resource_constraints`.
+3. **Bench run without launchd.** See [running the agent on the bench](#running-the-scheduler-agent-on-the-bench).
+4. **Production.** Follow the scheduler's `docs/deployment-guide.md` section 10 and
+   `docs/macos-operations.md#lilikoi-backend`: `pixi run fl cluster setup init overrides.yaml
+   --scheduler …`, then `fl cluster setup confirm /opt/fl`. Swapping chips later is
+   `setup reconfigure --config`, which drains the agent, validates the new file and restarts it.
 
 Keep these consistent between the two sides:
 
 - `firmware_timeout_seconds` on the slot must exceed the job's `run_timeout`, because
-  `wait_for_completion` is one blocking CLI call.
-- Under launchd the agent runs as root. `run_dir`, the Python environment providing `lilikoi`,
-  and the `uart_tsi` binary must all be readable by root; the example uses
-  `/Library/Application Support/fl/lilikoi` for that reason.
+  `wait_for_completion` is one blocking request that the agent bounds with that deadline.
+- Under launchd the agent runs as root. `run_dir`, the checkout providing `lilikoi`, and the
+  `uart_tsi` binary must all be readable by root; the example uses
+  `/Library/Application Support/fl/lilikoi` for `run_dir` for that reason.
 - One agent per RP2350. The daemon is single-instance per MCU, but two agents pointing at the
   same serial would fight over the port.
-- `core_sel` belongs in `device_mapping` and on the `power_on` command line. `shared,shared`
-  is the board default and the designer's intent (every VCORE from the 20 A regulator); with it
-  `power_on` leaves PMIC1/2 disabled and `set_voltage` on rails 1 and 2 fails with `RAIL_SHARED`,
-  since those are physically rail 0. Current chips use a single VCORE, so this is the normal
-  configuration; `own` is for a future multi-VCORE part. Note the selector FETs did not conduct
-  in either position on the first board (see the firmware reference).
+- `core_sel` lives in `device_mapping`. `shared,shared` is the board default and the designer's
+  intent (every VCORE from the 20 A regulator); with it `power_on` leaves PMIC1/2 disabled and
+  `set_voltage` on rails 1 and 2 fails with `RAIL_SHARED`, since those are physically rail 0.
+  Current chips use a single VCORE, so this is the normal configuration; `own` is for a future
+  multi-VCORE part. Note the selector FETs did not conduct in either position on the first
+  board (see the firmware reference).
 - Only `set_frequency` lacks a hardware path today; frequency shmoo fails at that step.
 
 ## Install on a Mac Mini
@@ -274,8 +259,11 @@ Keep these consistent between the two sides:
 ```sh
 brew install open-ocd riscv-isa-sim        # openocd 0.12, libfesvr
 cd host/uart_tsi && make RISCV=/usr/local   # builds ./uart_tsi
-cd .. && python3 -m pip install .           # provides the `lilikoi` command (needs pyserial)
+cd .. && python3 -m pip install .           # bench use: the `lilikoi` command (needs pyserial)
 ```
+
+For the scheduler agent no separate install is needed: the scheduler's pixi environment
+includes this package from its `packages/lilikoi` submodule.
 
 `RISCV` must point at the prefix that holds `include/fesvr` and `lib/libfesvr.a`. If that
 library was built for a different CPU than the Mac (an Intel-prefix Homebrew under Rosetta
@@ -299,10 +287,9 @@ and by `lilikoi discover`), so `/dev/cu.usbmodem*` renumbering is harmless.
 
 `openocd/fletcherlake.cfg` is static and must not call `init` or `pld load`; the daemon appends
 those on the command line so the trusted cfg is never rewritten per job. It declares the
-adapter (`STANDIN(jtag-adapter)`, currently a Digilent HS3 guess), the Kintex-7 XC7K160T tap
-(IDCODE `0x0364c093`) and `pld device virtex2 xc7.tap 1`. To adopt the hardware team's cfg,
-copy its interface/adapter lines over the standin block and drop any trailing
-`init`/`pld load` lines.
+board's own FT2232H as the adapter (channel B, verified 2026-10-16), the Kintex-7 XC7K160T tap
+(IDCODE `0x0364c093`) and `pld device virtex2 xc7.tap 1`. With several boards attached, pass
+`--jtag-serial <FT2232H serial>` so the daemon adds `adapter serial` on the command line.
 
 ## Bench use
 
@@ -326,28 +313,29 @@ uart_tsi/uart_tsi +tty=/dev/cu.usbserial-X +baudrate=921600 +selfcheck hello.ris
 ### Running the scheduler agent on the bench
 
 `examples/cluster-bench.yaml` and `examples/job-bench.yaml` are the files used for the first
-end-to-end run of fl-agent against the first board (2026-10-23); paths are absolute for that
-Mac, so adjust them. The agent needs a Python >= 3.12 environment with the scheduler installed
-(`python3.13 -m venv .venv-bench && .venv-bench/bin/pip install -e .` inside
-`fletcherlake-scheduler`). Expect fl-agent's **startup recovery to run `stop` and `power_off`
-on every board before any job**, so the chip rails go off as soon as the agent starts.
+end-to-end run of fl-agent against the first board (2026-10-23, then through the subprocess
+backend); paths are absolute for that Mac, so adjust them. Run everything from the scheduler
+checkout's pixi environment, which includes `lilikoi` through the submodule
+(`git submodule update --init`, `pixi install`). Expect fl-agent's **startup recovery to run
+`stop` and `power_off` on every board before any job**, so the chip rails go off as soon as the
+agent starts.
 
 ```sh
 cd fletcherlake-scheduler
-.venv-bench/bin/python - <<'PY'
+pixi run python - <<'PY'
 import yaml
 from pathlib import Path
 from fl_common.models import ClusterConfig
 from fl_agent.configuration import write_config, confirm_config
 root = Path("/tmp/fl-bench")
-cfg = ClusterConfig.model_validate(yaml.safe_load(Path("../pico/host/examples/cluster-bench.yaml").read_text()))
+cfg = ClusterConfig.model_validate(yaml.safe_load(Path("packages/lilikoi/host/examples/cluster-bench.yaml").read_text()))
 write_config(root, cfg); confirm_config(root)
 PY
-.venv-bench/bin/fl-agent --state-root /tmp/fl-bench --runtime-root /tmp/fl-bench/run &
+pixi run fl-agent --state-root /tmp/fl-bench --runtime-root /tmp/fl-bench/run &
 export FL_AGENT_SOCKET=/tmp/fl-bench/run/agent.sock
-.venv-bench/bin/fl cluster status            # board should be IDLE
-.venv-bench/bin/fl job submit ../pico/host/examples/job-bench.yaml
-.venv-bench/bin/fl job status <job-id>
+pixi run fl cluster status            # board should be IDLE
+pixi run fl job submit packages/lilikoi/host/examples/job-bench.yaml
+pixi run fl job status <job-id>
 ```
 
 With no binary the job runs power_on → program_fpga → start and fails at `start` with
@@ -355,12 +343,12 @@ With no binary the job runs power_on → program_fpga → start and fails at `st
 (`stop`, `power_off`) must leave the board IDLE. Afterwards `lilikoi … mcu power on all`
 releases the enables again.
 
-macOS note: both virtual environments on the first bench Mac kept getting their
-`site-packages/*.pth` files marked `hidden`, which Python 3.13/3.14 then skip, breaking the
-`lilikoi`, `fl` and `fl-agent` console scripts with `ModuleNotFoundError`. `chflags nohidden
-<venv>/lib/python3.*/site-packages/*.pth` fixes it until it recurs; `bin/lilikoi` is a wrapper
-that sets `PYTHONPATH` instead so the agent's command lines keep working regardless, and
-`python -c "from fl_agent.daemon import main; main()"` does the same for the agent.
+macOS note: on the first bench Mac the checkouts live in an iCloud-synced folder, and iCloud
+keeps re-applying the `hidden` flag to `site-packages/*.pth` files, which Python then skips,
+breaking editable installs with `ModuleNotFoundError`. `chflags nohidden
+<env>/lib/python3.*/site-packages/*.pth` fixes it for a moment; keeping checkouts outside
+iCloud-synced folders fixes it for good. The daemon is immune: `lilikoi.client` puts its own
+package root on the daemon's `PYTHONPATH` when it spawns it.
 
 ## Tests
 
@@ -399,11 +387,11 @@ which `site` then skips; `chflags nohidden .venv/lib/python3.14/site-packages/*.
 
 ## Scheduler-side notes
 
-- `wait_for_completion` is one blocking command, so the slot's `firmware_timeout_seconds`
-  must exceed the longest expected job. fl-agent kills the CLI on timeout; the daemon and
+- `wait_for_completion` is one blocking request, so the slot's `firmware_timeout_seconds`
+  must exceed the longest expected job. On timeout fl-agent drops the socket; the daemon and
   uart_tsi survive, and `stop` cleans them up.
-- `read_uart` is polled every 20 ms by the executor; each poll is a CLI process. It works,
-  but a streaming variant on the scheduler side would cut load noticeably.
+- `read_uart` is polled every 20 ms by the executor; each poll is one socket round trip to
+  the daemon, which hands back whatever `uart_tsi` printed since the last call.
 - Shmoo voltages arrive as floats; they are rounded to whole mV and must land on a
   regulator step (5 mV on VCORE1/2; 1.25/2.5/5 mV on VCORE0 depending on its range).
 - `power_on` is strict: a board with the PMIC unpopulated fails every job at step 1 with

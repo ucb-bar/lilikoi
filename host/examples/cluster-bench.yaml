@@ -1,7 +1,8 @@
 # Cluster config actually used for the first scheduler bench run against the first Fletcher
 # Lake board on Kelly's MacBook (2026-10-23). Paths are absolute for that machine; the
 # production slot with /opt/fl paths is cluster-board.yaml. Load it with the snippet in
-# README.md#bench-use, then run fl-agent with --state-root /tmp/fl-bench.
+# README.md#running-the-scheduler-agent-on-the-bench, then run fl-agent with --state-root
+# /tmp/fl-bench.
 cluster_id: null
 boards:
 - schema_version: 1
@@ -28,127 +29,6 @@ boards:
     name: dsp25
     device: null
   backend: lilikoi
-  firmware_commands:
-    discover:
-    - /Users/kellytou/Desktop/Bring Up/pico/host/bin/lilikoi
-    - --mcu
-    - '{mcu}'
-    - --run-dir
-    - '{run_dir}'
-    - --tsi-tty
-    - '{tsi_tty}'
-    - --uart-tsi
-    - '{uart_tsi}'
-    - --openocd-cfg
-    - '{openocd_cfg}'
-    - discover
-    power_on:
-    - /Users/kellytou/Desktop/Bring Up/pico/host/bin/lilikoi
-    - --mcu
-    - '{mcu}'
-    - --run-dir
-    - '{run_dir}'
-    - --core-sel
-    - '{core_sel}'
-    - power-on
-    power_off:
-    - /Users/kellytou/Desktop/Bring Up/pico/host/bin/lilikoi
-    - --mcu
-    - '{mcu}'
-    - --run-dir
-    - '{run_dir}'
-    - power-off
-    set_voltage:
-    - /Users/kellytou/Desktop/Bring Up/pico/host/bin/lilikoi
-    - --mcu
-    - '{mcu}'
-    - --run-dir
-    - '{run_dir}'
-    - --rail-limits
-    - '{rail_limits}'
-    - set-voltage
-    - '{rail}'
-    - '{volts}'
-    read_voltage:
-    - /Users/kellytou/Desktop/Bring Up/pico/host/bin/lilikoi
-    - --mcu
-    - '{mcu}'
-    - --run-dir
-    - '{run_dir}'
-    - read-voltage
-    - '{channel}'
-    read_current:
-    - /Users/kellytou/Desktop/Bring Up/pico/host/bin/lilikoi
-    - --mcu
-    - '{mcu}'
-    - --run-dir
-    - '{run_dir}'
-    - read-current
-    - '{channel}'
-    set_frequency:
-    - /Users/kellytou/Desktop/Bring Up/pico/host/bin/lilikoi
-    - --mcu
-    - '{mcu}'
-    - --run-dir
-    - '{run_dir}'
-    - set-frequency
-    - '{hz}'
-    program_fpga:
-    - /Users/kellytou/Desktop/Bring Up/pico/host/bin/lilikoi
-    - --mcu
-    - '{mcu}'
-    - --run-dir
-    - '{run_dir}'
-    - --openocd-cfg
-    - '{openocd_cfg}'
-    - --jtag-serial
-    - '{jtag_serial}'
-    - program-fpga
-    - '{bitstream}'
-    program_soc:
-    - /Users/kellytou/Desktop/Bring Up/pico/host/bin/lilikoi
-    - --mcu
-    - '{mcu}'
-    - --run-dir
-    - '{run_dir}'
-    - --tsi-tty
-    - '{tsi_tty}'
-    - --uart-tsi
-    - '{uart_tsi}'
-    - program-soc
-    - '{elf}'
-    start:
-    - /Users/kellytou/Desktop/Bring Up/pico/host/bin/lilikoi
-    - --mcu
-    - '{mcu}'
-    - --run-dir
-    - '{run_dir}'
-    - --tsi-tty
-    - '{tsi_tty}'
-    - --uart-tsi
-    - '{uart_tsi}'
-    - start
-    stop:
-    - /Users/kellytou/Desktop/Bring Up/pico/host/bin/lilikoi
-    - --mcu
-    - '{mcu}'
-    - --run-dir
-    - '{run_dir}'
-    - stop
-    read_uart:
-    - /Users/kellytou/Desktop/Bring Up/pico/host/bin/lilikoi
-    - --mcu
-    - '{mcu}'
-    - --run-dir
-    - '{run_dir}'
-    - read-uart
-    wait_for_completion:
-    - /Users/kellytou/Desktop/Bring Up/pico/host/bin/lilikoi
-    - --mcu
-    - '{mcu}'
-    - --run-dir
-    - '{run_dir}'
-    - wait-for-completion
   firmware_timeout_seconds: 7200
 environment:
   schema_version: 1
