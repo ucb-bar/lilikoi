@@ -50,7 +50,9 @@ static speed_t select_baud(uint64_t baud_rate) {
 testchip_uart_tsi_t::testchip_uart_tsi_t(int argc, char** argv,
 					 char* ttyfile, uint64_t baud_rate,
 					 bool verbose, bool do_self_check)
-  : testchip_tsi_t(argc, argv, false), verbose(verbose), in_load_program(false), do_self_check(do_self_check) {
+  : testchip_tsi_t(argc, argv, false), verbose(verbose), in_load_program(false), do_self_check(do_self_check), no_program(false) {
+  for (int i = 1; i < argc; i++)
+    if (std::string(argv[i]) == "none") no_program = true;
 
   if (baud_rate != 115200) {
     PRINTF("Warning: You selected a non-standard baudrate. This will only work if the HW was configured with this baud-rate\n");
@@ -175,6 +177,14 @@ bool testchip_uart_tsi_t::check_connection() {
     exit(1);
   }
   return true;
+}
+
+void testchip_uart_tsi_t::start() {
+  testchip_tsi_t::start();
+  if (no_program) {
+    reset();          // runs the +init_write/+init_read accesses (and hart0 msip unless +no_hart0_msip)
+    htif_exit(0);     // nothing to run: let main's loop finish
+  }
 }
 
 void testchip_uart_tsi_t::load_program() {

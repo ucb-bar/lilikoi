@@ -1,0 +1,23 @@
+#!/bin/sh
+# Quick DDR3 calibration check after swapping a DIMM.  Usage: ddr_check [label]
+# Reloads the diag bitstream, pulses FPGA reset, then checks the scratchpad (link) and DDR.
+# DDR reads hang until the MIG finishes calibration, so a timeout here means "not calibrated".
+HOST="$(cd "$(dirname "$0")/.." && pwd)"
+TTY=${TSI_TTY:-/dev/cu.usbserial-FL810398FE310}; MCU=${MCU_TTY:-/dev/cu.usbmodem1101}
+openocd -f "$HOST/openocd/fletcherlake.cfg" -c "adapter serial ${JTAG_SERIAL:-FL810398FE31}" \
+  -c "init; pld load 0 {$HOST/${BITSTREAM:-FletcherLakeHarness-diag.bit}}; shutdown" >/dev/null 2>&1 || { echo "bitstream load failed"; exit 2; }
+sleep 2
+python3 - "$MCU" <<'P'
+import os,sys,time,termios
+fd=os.open(sys.argv[1],os.O_RDWR|os.O_NOCTTY); a=termios.tcgetattr(fd); a[0]=a[1]=a[3]=0; a[2]|=termios.CLOCAL|termios.CREAD; termios.tcsetattr(fd,termios.TCSANOW,a)
+for _ in range(2):
+  os.write(fd,b"x reset fpga pulse 100\n"); time.sleep(1.5)
+if 1:
+  os.read(fd,4096) if __import__("select").select([fd],[],[],0.5)[0] else None
+P
+sleep 5
+tsi() { "$HOST/uart_tsi/uart_tsi" "+tty=$TTY" +baudrate=921600 +no_hart0_msip "$@"; }
+S=$(timeout 10 sh -c 'exec "$0" "$@"' "$HOST/uart_tsi/uart_tsi" "+tty=$TTY" +baudrate=921600 +no_hart0_msip +init_write=0x180000000:0xb0bacafe +init_read=0x180000000 none 2>&1 | sed -n 's/.*got //p')
+D=$(timeout 15 sh -c 'exec "$0" "$@"' "$HOST/uart_tsi/uart_tsi" "+tty=$TTY" +baudrate=921600 +no_hart0_msip +init_write=0x80000000:0x12345678 +init_read=0x80000000 none 2>&1 | sed -n 's/.*got //p')
+echo "${1:-dimm}: link(scratchpad)=${S:-NO RESPONSE}  ddr=${D:-HANG (not calibrated)}"
+[ "$D" = "12345678" ]

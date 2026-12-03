@@ -38,7 +38,7 @@ Contents: [Operation map](#operation-map) · [How a job flows](#how-a-job-flows)
 | `read_voltage ch` | TLA2024 reading in volts; channels 0-2 VCORE0-2 at the load, 3 VIO, 4-6 regulator outputs, 7 VIO LDO |
 | `read_current ch` | PAC1952 reading in amps; channels 0-2 VCORE0-2, 3 VIO |
 | `set_frequency` | **unsupported** until a clock path exists |
-| `program_fpga bitstream` | `openocd -f cfg [-c "adapter serial …"] -c "init; pld load 0 {bit}; shutdown"`, then wait for `DONE` on GPIO7, then release chip reset |
+| `program_fpga bitstream` | `openocd -f cfg [-c "adapter serial …"] -c "init; pld load 0 {bit}; shutdown"`, then wait for `DONE` on GPIO7, pulse FPGA reset for 50 ms, then release chip reset |
 | `program_soc elf` | validates and stages the ELF (uart_tsi loads at `start`) |
 | `start` | spawns `uart_tsi +tty=… +baudrate=921600 +selfcheck elf` |
 | `stop` | kills uart_tsi, pulses chip reset (idempotent) |
@@ -54,7 +54,7 @@ process; the daemon does the work.
 |---|---|---|---|
 | 0 | `discover` (at agent start and on health checks) | opens the RP2350 port by serial, `info`, `scan`, `fpga done`, probes `openocd --version` and `uart_tsi` on PATH | unchanged |
 | 1 | `power_on` | `ping`, both resets released, `coresel set` per `--core-sel`, `power off` for regulators no rail uses, `power on` for the rest, `RAIL_SWITCHED_OFF` if an enable still reads low, 50 ms settle, `rail snapshot`, `scan` (`PMIC_MISSING` unless `vcore0..2` ACK), `sense all` into the log | rails up on the configured regulators, baseline recorded |
-| 2 | `program_fpga <bit>` (skipped if the agent's cache says the bitstream is already loaded and `force_reflash` is false) | kills any run, runs OpenOCD (default 180 s budget), polls `fpga done` until `1` (default 5 s) or `FPGA_NOT_DONE`, then `reset chip release` | FPGA configured, `DONE` high |
+| 2 | `program_fpga <bit>` (skipped if the agent's cache says the bitstream is already loaded and `force_reflash` is false) | kills any run, runs OpenOCD (default 180 s budget), polls `fpga done` until `1` (default 5 s) or `FPGA_NOT_DONE`, then `reset fpga pulse 50` and `reset chip release` | FPGA configured, `DONE` high |
 | 3 | `set_voltage r v` (per shmoo point, if any) | `rail set r round(v×1000) min max` | setpoint changed, or unchanged on any error |
 | 4 | `program_soc <elf>` | checks the file exists and starts with `\x7fELF`, checks `--tsi-tty` and the `uart_tsi` binary are present, remembers the path | unchanged |
 | 5 | `start` | spawns `uart_tsi` in its own session; stdout+stderr are pumped into a buffer and `<mcu>.uart_tsi.log` | ELF loading over UART-TSI, then hart 0 running |

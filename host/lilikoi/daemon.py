@@ -214,6 +214,8 @@ class Board:
                 if time.monotonic() >= deadline:
                     raise LilikoiError("FPGA_NOT_DONE", "openocd finished but FPGA DONE never rose")
                 await asyncio.sleep(0.1)
+            # DONE confirms configuration, not initialization of the harness.
+            await self.mcu(settings, "reset", "fpga", "pulse", 50)
             await self.mcu(settings, "reset", "chip", "release")
         return {"done": "1"}
 

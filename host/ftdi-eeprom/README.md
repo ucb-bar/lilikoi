@@ -43,3 +43,14 @@ the last, XOR it in and rotate left by one; store the result in the last word.
 Direct writes with `ftdi_eeprom --flash-eeprom` are not used because libftdi's EEPROM builder
 rejects this image ("eeprom size exceeded": the cloned Digilent strings are long), and the
 raw-write path in libftdi refuses to run until that builder has succeeded.
+
+## Second board (FL946XMNVGY1, 2026-12-02)
+
+The same FPGA FT2232H arrived on this board with the shipped FIFO setting (byte 0 = 0x01), so
+UART-TSI wrote into the void: `uart_tsi` printed "Connection succeeded" (that check only
+verifies that no stray byte arrives) and every read hung. A pure-wire loopback bitstream
+(D23 -> D24) returned nothing until the fix. `set_channel_a_uart_new_board.py` is the serial-aware
+variant of `set_channel_a_uart.py`: it aborts unless the live image differs from the first
+board's reference dump only in the serial-string bytes and the checksum, and only byte 0 and
+the checksum are changed. The pre and post dumps are `fpga-ft2232h-FL946XMNVGY1-2026-12-02-*.bin`.
+Replug the board's USB afterwards.

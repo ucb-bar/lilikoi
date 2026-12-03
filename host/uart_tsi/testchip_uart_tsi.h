@@ -12,6 +12,9 @@ public:
   bool handle_uart();
   bool check_connection();
   void load_program() override;
+  // With the program argument `none`, libfesvr's start() skips reset(), so +init_write/+init_read
+  // never ran and done() never became true (the tool stalled).  Run them and exit instead.
+  void start() override;
   void write_chunk(addr_t taddr, size_t nbytes, const void* src) override;
 
 private:
@@ -20,6 +23,7 @@ private:
   bool verbose;
   bool in_load_program;
   bool do_self_check;
+  bool no_program;
 };
 #endif
 
