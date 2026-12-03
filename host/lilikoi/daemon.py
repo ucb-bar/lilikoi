@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from . import openocd
+from .console import ConsoleReader
 from .errors import LilikoiError
 from .mcu import McuLink, resolve_port
 from .settings import Settings
@@ -50,6 +51,7 @@ def paths_for(mcu_id: str, run_dir: Path) -> dict[str, Path]:
         "lock": base.with_suffix(".lock"),
         "log": base.with_suffix(".log"),
         "tsi_log": base.with_suffix(".uart_tsi.log"),
+        "console_log": base.with_suffix(".console.log"),
     }
 
 
@@ -62,6 +64,7 @@ class Board:
         self._mcu_lock = asyncio.Lock()
         self._op_lock = asyncio.Lock()
         self._run: TsiRun | None = None
+        self._console: ConsoleReader | None = None
         self._staged_elf: Path | None = None
         self.shutdown = asyncio.Event()
 
@@ -253,9 +256,23 @@ class Board:
                 settings.selfcheck,
                 settings.boot_addr,
             )
+            if self._console is not None:  # left over from a finished run that was never stopped
+                await asyncio.to_thread(self._console.stop)
+                self._console = None
+            # Open the console first so nothing the program prints is lost.
+            console: ConsoleReader | None = None
+            if settings.console_tty:
+                console = ConsoleReader(settings.console_tty, settings.console_baud, self.paths["console_log"])
+                await asyncio.to_thread(console.start)
             run = TsiRun(argv, self.paths["tsi_log"])
-            await run.start()
+            try:
+                await run.start()
+            except BaseException:
+                if console is not None:
+                    await asyncio.to_thread(console.stop)
+                raise
             self._run = run
+            self._console = console
 
     async def stop(self, settings: Settings, args: dict[str, Any]) -> None:
         """Idempotent: kill the host side, then pulse chip reset so the next load is clean."""
@@ -265,6 +282,8 @@ class Board:
 
     async def read_uart(self, settings: Settings, args: dict[str, Any]) -> str:
         data = self._run.take_output() if self._run is not None else b""
+        if self._console is not None:
+            data += self._console.take_output()
         return base64.b64encode(data).decode()
 
     async def wait_for_completion(self, settings: Settings, args: dict[str, Any]) -> dict[str, Any]:
@@ -275,7 +294,8 @@ class Board:
         return {
             "passed": code == 0,
             "exit_code": code,
-            "detail": f"uart_tsi exited {code}; console log at {self.paths['tsi_log']}",
+            "detail": f"uart_tsi exited {code}; console log at {self.paths['tsi_log']}"
+            + (f"; UART0 log at {self.paths['console_log']}" if self._console is not None else ""),
         }
 
     async def mcu_raw(self, settings: Settings, args: dict[str, Any]) -> dict[str, str]:
@@ -292,6 +312,9 @@ class Board:
         if self._run is not None:
             await self._run.stop()
             self._run = None
+        if self._console is not None:
+            await asyncio.to_thread(self._console.stop)
+            self._console = None
 
     def close(self) -> None:
         if self._mcu is not None:

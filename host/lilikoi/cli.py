@@ -29,6 +29,8 @@ SETTING_FLAGS: dict[str, dict[str, Any]] = {
     "rail_limits": {"help": "chip voltage limits per rail in mV, e.g. 650-900,650-900,650-900"},
     "boot_addr": {"help": "boot-address register value written before hart 0 starts, e.g. 0x08000000 (default: chip default, QSPI flash)"},
     "vcore0_mv": {"type": int, "help": "VCORE0 setpoint in mV applied by power-on, within the rail limits"},
+    "console_tty": {"help": "serial device of the chip's UART0 console; its output joins the program output"},
+    "console_baud": {"type": int, "help": "UART0 console baud (default 115200, i.e. the 50 MHz boot clock)"},
     "core_sel": {"help": "which regulator feeds VCORE1,VCORE2: own|shared each (shared = the 20 A PMIC0), e.g. own,own"},
 }
 

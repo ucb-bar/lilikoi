@@ -86,3 +86,51 @@ def test_vcore0_outside_limits_is_refused(board) -> None:
 def test_vcore0_without_rail_limits_is_refused(board) -> None:
     failed = board("--rail-limits=-,650-900,650-900", "--vcore0-mv", "800", "power-on", check=False)
     assert failed.returncode == 1 and b"NO_RAIL_LIMITS" in failed.stderr
+
+
+def _read_until(board, needle: bytes, seconds: float = 5.0) -> bytes:
+    output, deadline = b"", time.monotonic() + seconds
+    while needle not in output and time.monotonic() < deadline:
+        output += board("read-uart").stdout
+        time.sleep(0.05)
+    return output
+
+
+def test_console_tty_output_joins_program_output(board) -> None:
+    import os
+
+    master, slave = os.openpty()
+    try:
+        console = os.ttyname(slave)
+        hanging = board.elf.with_name("hang_console.elf")
+        hanging.write_bytes(board.elf.read_bytes())
+        board("power-on")
+        board("--console-tty", console, "program-soc", str(hanging))
+        board("--console-tty", console, "start")
+        os.write(master, b"UART0 says hi\n")
+        output = _read_until(board, b"UART0 says hi")
+        assert b"hello from fake soc" in output or b"UART-TSI" in output
+        assert b"UART0 says hi" in output
+        board("stop")
+    finally:
+        os.close(master)
+        os.close(slave)
+
+
+def test_console_tty_missing_device_fails_start_cleanly(board) -> None:
+    board("power-on")
+    board("--console-tty", "/dev/does-not-exist", "program-soc", str(board.elf))
+    failed = board("--console-tty", "/dev/does-not-exist", "start", check=False)
+    assert failed.returncode == 1 and b"CONSOLE_OPEN_FAILED" in failed.stderr
+    # No half-started run is left behind.
+    again = board("wait-for-completion", check=False)
+    assert again.returncode == 1 and b"NO_RUN" in again.stderr
+
+
+def test_without_console_tty_nothing_changes(board) -> None:
+    board("power-on")
+    board("program-soc", str(board.elf))
+    board("start")
+    output = _read_until(board, b"hello from fake soc")
+    assert b"hello from fake soc" in output
+    board("stop")

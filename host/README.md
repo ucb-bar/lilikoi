@@ -221,7 +221,7 @@ when run from the scheduler checkout (`pixi run pytest packages/lilikoi/host/tes
 `device_mapping` keys: `mcu` (RP2350 serial, required), `run_dir`, and any CLI setting by its
 flag name (`tsi_tty`, `uart_tsi`, `openocd`, `openocd_cfg`, `jtag_serial`, `rail_limits`,
 `core_sel`, `tsi_baud`, `openocd_timeout`, `fpga_done_timeout`, `selfcheck`, `boot_addr`,
-`vcore0_mv`). The backend
+`vcore0_mv`, `console_tty`, `console_baud`). The backend
 rejects unknown keys at agent start.
 
 1. **Build the tools on the Mac.** Flash the firmware ([below](#install-on-a-mac-mini)), build
@@ -252,6 +252,11 @@ Keep these consistent between the two sides:
   (`0x20000000`) by default, so a scratchpad or DRAM program needs it. `vcore0_mv` is applied by
   `power-on` after the rail snapshot, within `rail_limits[0]`; the RP2350 firmware comes up at 400 mV,
   which is too low for the chip to run.
+- `console_tty` (e.g. `/dev/cu.usbserial-FTB49DVI1`, the SoC FTDI) makes `start` open the chip's UART0
+  before launching `uart_tsi` and merge everything it prints into `read-uart` and the job log
+  (also logged to `<mcu>.console.log` in the run dir). `console_baud` defaults to 115200, which is UART0
+  on the 50 MHz boot clock. `uart_tsi` itself only proxies HTIF, so a program that prints through UART0
+  needs this; pass/fail still comes from the `tohost` exit code (`TERMINAL_DEVICE_HTIF` build).
 - `core_sel` lives in `device_mapping`. `shared,shared` is the board default and the designer's
   intent (every VCORE from the 20 A regulator); with it `power_on` leaves PMIC1/2 disabled and
   `set_voltage` on rails 1 and 2 fails with `RAIL_SHARED`, since those are physically rail 0.

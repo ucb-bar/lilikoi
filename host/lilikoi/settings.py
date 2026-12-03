@@ -87,6 +87,9 @@ class Settings:
     boot_addr: int | None = None
     # VCORE0 setpoint applied by power_on, within rail_limits[0].  None leaves the rail as is.
     vcore0_mv: int | None = None
+    # Chip UART0 console port (separate FTDI interface) read into the job's output during a run.
+    console_tty: str | None = None
+    console_baud: int = 115200
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "Settings":
