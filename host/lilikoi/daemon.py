@@ -129,7 +129,14 @@ class Board:
                     status=status,
                 )
             await asyncio.sleep(RAIL_SETTLE_SECONDS)
+            # Snapshot first so power_off restores the rail's power-on value, not our setpoint.
             await self.mcu(settings, "rail", "snapshot")
+            if settings.vcore0_mv is not None:
+                limits = settings.rail_limits[0] if settings.rail_limits else None
+                if limits is None:
+                    raise LilikoiError("NO_RAIL_LIMITS", "vcore0_mv needs rail_limits for rail 0")
+                await self.mcu(settings, "rail", "set", 0, settings.vcore0_mv, limits[0], limits[1])
+                await asyncio.sleep(RAIL_SETTLE_SECONDS)
             scan = await self.mcu(settings, "scan")
             # A regulator we just switched off is in shutdown and absent from the I2C bus
             # (TPS6286x behaviour, seen on the first board), so only the enabled ones must answer.
@@ -239,7 +246,12 @@ class Board:
             if self._run is not None and self._run.running:
                 raise LilikoiError("BUSY", "a run is already active; stop it first")
             argv = build_argv(
-                settings.uart_tsi, settings.require_tsi_tty(), settings.tsi_baud, self._staged_elf, settings.selfcheck
+                settings.uart_tsi,
+                settings.require_tsi_tty(),
+                settings.tsi_baud,
+                self._staged_elf,
+                settings.selfcheck,
+                settings.boot_addr,
             )
             run = TsiRun(argv, self.paths["tsi_log"])
             await run.start()

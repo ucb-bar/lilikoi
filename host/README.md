@@ -220,7 +220,8 @@ when run from the scheduler checkout (`pixi run pytest packages/lilikoi/host/tes
 
 `device_mapping` keys: `mcu` (RP2350 serial, required), `run_dir`, and any CLI setting by its
 flag name (`tsi_tty`, `uart_tsi`, `openocd`, `openocd_cfg`, `jtag_serial`, `rail_limits`,
-`core_sel`, `tsi_baud`, `openocd_timeout`, `fpga_done_timeout`, `selfcheck`). The backend
+`core_sel`, `tsi_baud`, `openocd_timeout`, `fpga_done_timeout`, `selfcheck`, `boot_addr`,
+`vcore0_mv`). The backend
 rejects unknown keys at agent start.
 
 1. **Build the tools on the Mac.** Flash the firmware ([below](#install-on-a-mac-mini)), build
@@ -246,6 +247,11 @@ Keep these consistent between the two sides:
   `/Library/Application Support/fl/lilikoi` for `run_dir` for that reason.
 - One agent per RP2350. The daemon is single-instance per MCU, but two agents pointing at the
   same serial would fight over the port.
+- `boot_addr` (e.g. `0x08000000`) makes `start` pass `+init_write=0x1000:<addr>` to `uart_tsi`, which
+  sets the boot-address register just before hart 0 is released. The DSP25 boots from QSPI flash
+  (`0x20000000`) by default, so a scratchpad or DRAM program needs it. `vcore0_mv` is applied by
+  `power-on` after the rail snapshot, within `rail_limits[0]`; the RP2350 firmware comes up at 400 mV,
+  which is too low for the chip to run.
 - `core_sel` lives in `device_mapping`. `shared,shared` is the board default and the designer's
   intent (every VCORE from the 20 A regulator); with it `power_on` leaves PMIC1/2 disabled and
   `set_voltage` on rails 1 and 2 fails with `RAIL_SHARED`, since those are physically rail 0.

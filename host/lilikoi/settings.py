@@ -43,6 +43,31 @@ def parse_core_sel(text: str | None) -> list[str | None]:
     return out
 
 
+def parse_boot_addr(value: Any) -> int | None:
+    """'0x08000000' (or a plain int) -> 134217728; empty leaves the chip's default."""
+    if value is None or value == "":
+        return None
+    try:
+        address = value if isinstance(value, int) else int(str(value), 0)
+    except ValueError:
+        raise LilikoiError("BAD_BOOT_ADDR", f"expected an address like 0x08000000, got {value!r}") from None
+    if not 0 <= address <= 0xFFFFFFFF:
+        raise LilikoiError("BAD_BOOT_ADDR", f"boot address {address:#x} does not fit the 32-bit register write")
+    return address
+
+
+def parse_millivolts(value: Any) -> int | None:
+    if value is None or value == "":
+        return None
+    try:
+        millivolts = int(value)
+    except (TypeError, ValueError):
+        raise LilikoiError("BAD_VCORE0_MV", f"expected millivolts, got {value!r}") from None
+    if millivolts <= 0:
+        raise LilikoiError("BAD_VCORE0_MV", f"vcore0_mv must be positive, got {millivolts}")
+    return millivolts
+
+
 @dataclass
 class Settings:
     mcu_baud: int = 115200
@@ -57,6 +82,11 @@ class Settings:
     fpga_done_timeout: float = 5.0
     rail_limits: list[tuple[int, int] | None] = field(default_factory=list)
     core_sel: list[str | None] = field(default_factory=list)
+    # Address written to the boot-address register (0x1000) before hart 0 is released; the
+    # DSP25 bootrom jumps there.  None leaves the chip's default (QSPI flash, 0x20000000).
+    boot_addr: int | None = None
+    # VCORE0 setpoint applied by power_on, within rail_limits[0].  None leaves the rail as is.
+    vcore0_mv: int | None = None
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "Settings":
@@ -66,6 +96,10 @@ class Settings:
                 settings.rail_limits = parse_rail_limits(value)
             elif key == "core_sel":
                 settings.core_sel = parse_core_sel(value)
+            elif key == "boot_addr":
+                settings.boot_addr = parse_boot_addr(value)
+            elif key == "vcore0_mv":
+                settings.vcore0_mv = parse_millivolts(value)
             elif hasattr(settings, key) and value is not None:
                 current = getattr(settings, key)
                 if isinstance(current, bool):

@@ -16,7 +16,7 @@ from ..protocol import encode_err, encode_ok
 
 PCB_MIN_MV, PCB_MAX_MV = 400, 1200
 DEVICES = ["isense0", "isense1", "vcore0", "vcore1", "vcore2", "vsense_pmic", "vsense_vcore", "vio_dac"]
-RAIL_STEP_UV = [1250, 5000, 5000]
+RAIL_STEP_UV = [2500, 5000, 5000]  # rail 0 matches the real board (step_uv=2500)
 ENABLES = ["vio", "vcore0", "vcore1", "vcore2"]
 VSENSE = ["vcore0", "vcore1", "vcore2", "vio", "pmic0", "pmic1", "pmic2", "vio_ldo"]
 ISENSE = ["vcore0", "vcore1", "vcore2", "vio"]

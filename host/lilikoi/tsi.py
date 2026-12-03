@@ -7,8 +7,16 @@ import signal
 from pathlib import Path
 
 
-def build_argv(uart_tsi: str, tty: str, baud: int, elf: Path, selfcheck: bool) -> list[str]:
+BOOT_ADDR_REG = 0x1000  # PBUS boot-address register the DSP25 bootrom jumps through
+
+
+def build_argv(
+    uart_tsi: str, tty: str, baud: int, elf: Path, selfcheck: bool, boot_addr: int | None = None
+) -> list[str]:
     argv = [uart_tsi, f"+tty={tty}", f"+baudrate={baud}"]
+    if boot_addr is not None:
+        # uart_tsi applies +init_write after loading and just before it releases hart 0's MSIP.
+        argv.append(f"+init_write={BOOT_ADDR_REG:#x}:{boot_addr:#010x}")
     if selfcheck:
         argv.append("+selfcheck")
     argv.append(str(elf))

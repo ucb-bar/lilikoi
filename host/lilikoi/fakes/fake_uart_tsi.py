@@ -31,6 +31,9 @@ def main() -> int:
     if "+selfcheck" in plusargs:
         print("UART-TSI: Performing self check of region 80000000-80001000 ... Done", flush=True)
     print("UART-TSI: Done loading program", flush=True)
+    for arg in plusargs:
+        if arg.startswith("+init_write="):
+            print(f"Writing {arg[12:]}", flush=True)
     sys.stdout.write(os.environ.get("FAKE_TSI_OUTPUT", "hello from fake soc\n"))
     sys.stdout.flush()
     name = os.path.basename(elf)

@@ -27,6 +27,8 @@ SETTING_FLAGS: dict[str, dict[str, Any]] = {
     "openocd_timeout": {"type": float, "help": "seconds allowed for bitstream programming"},
     "fpga_done_timeout": {"type": float, "help": "seconds to wait for FPGA DONE after programming"},
     "rail_limits": {"help": "chip voltage limits per rail in mV, e.g. 650-900,650-900,650-900"},
+    "boot_addr": {"help": "boot-address register value written before hart 0 starts, e.g. 0x08000000 (default: chip default, QSPI flash)"},
+    "vcore0_mv": {"type": int, "help": "VCORE0 setpoint in mV applied by power-on, within the rail limits"},
     "core_sel": {"help": "which regulator feeds VCORE1,VCORE2: own|shared each (shared = the 20 A PMIC0), e.g. own,own"},
 }
 
